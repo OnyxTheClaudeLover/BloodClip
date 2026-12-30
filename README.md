@@ -24,11 +24,11 @@ It never injects anything into games.
 
 You need Windows 11, or Windows 10 version 2004 or later, 64-bit, with a graphics card that supports DirectX 12.
 
-1. Open the [latest release](../../releases/latest).
-2. Download **BloodClip-Setup.exe** and run it. It installs for your account only and needs no administrator rights.
-3. Windows SmartScreen may warn you, because the app is not signed. Choose **More info**, then **Run anyway**. The release page lists SHA-256 checksums if you want to check the file first.
+1. Download **[BloodClip-Setup.exe](https://github.com/OnyxTheClaudeLover/BloodClip/raw/main/download/BloodClip-Setup.exe)**.
+2. Run it. It installs for your account only and needs no administrator rights.
+3. Windows SmartScreen may warn you, because the app is not signed. Choose **More info**, then **Run anyway**. [SHA-256 checksums](download/SHA256SUMS.txt) are there if you want to check the file first.
 
-No installer? Unzip **BloodClip-portable.zip** anywhere and run `BloodClip.exe`. Create a folder called `data` beside it to keep settings, logs and thumbnails there instead of in `%LOCALAPPDATA%\BloodClip`.
+No installer? Unzip **[BloodClip-portable.zip](https://github.com/OnyxTheClaudeLover/BloodClip/raw/main/download/BloodClip-portable.zip)** anywhere and run `BloodClip.exe`. Create a folder called `data` beside it to keep settings, logs and thumbnails there instead of in `%LOCALAPPDATA%\BloodClip`.
 
 To remove it, use **Settings > Apps** in Windows. Your clips stay.
 
@@ -75,7 +75,7 @@ Pinned toolchain: Blood 0.0.28.
     powershell -File build.ps1 -PackageOnly # portable zip from an existing dist folder
     powershell -File test.ps1           # logic tests, then on-screen integration tests
 
-To skip the engine, put `bloodcap.dll` from a release in `dist\BloodClip\` and run `build.ps1 -SkipEngine`. The import library is in `app/native/`, so that needs no MinGW.
+To skip the engine, put `bloodcap.dll` from the portable zip in `dist\BloodClip\` and run `build.ps1 -SkipEngine`. The import library is in `app/native/`, so that needs no MinGW.
 
 **Linux cross-build:** `./build.sh`. This is how the release files were made; the script documents the sysroot it expects.
 

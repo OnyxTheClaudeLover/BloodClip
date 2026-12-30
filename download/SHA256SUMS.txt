@@ -1,0 +1,2 @@
+5f0800e6d45b7b514f401ad3a43e2cda4e3e51c10352a9d79cbc0db1edc5c508  BloodClip-Setup.exe
+cd0ec1a14bb5e3959382b1c98e248bb94ddb899556c81cc231adde5b589f5d15  BloodClip-portable.zip
