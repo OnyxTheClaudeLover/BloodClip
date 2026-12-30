@@ -1,0 +1,36 @@
+BloodClip itself: MIT License, Copyright (c) 2026 OnyxTheClaudeLover. Same terms as the MIT text below.
+
+BloodClip bundles or links the following.
+
+Blood standard library and packages (ui, ui.tokens, ui.authority, ui.doc, ui.handoff, ui.render_plan, abi, color, gpu, motion), v0.0.28
+  github.com/anomalyco/blood, MIT License:
+  MIT License
+  
+  Copyright (c) 2026 Anomaly
+  
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+MinGW-w64 runtime, libstdc++ and libgcc (statically linked in bloodcap.dll and the setup program)
+  MinGW-w64 runtime: Zope Public License 2.1 and public domain parts. libstdc++/libgcc: GPLv3 with the GCC Runtime Library Exception.
+compiler-rt / libmingw32 (startup code in BloodClip.exe): MIT and Apache-2.0 with LLVM exception.
+
+Notification sounds: synthesized by tools/make_sounds.py, part of this project.
+
+Video and audio codecs, speech recognition, GDI+ and Direct3D are parts of Windows or the installed graphics driver and are not redistributed.
+H.264 and HEVC may be covered by patents in some countries.

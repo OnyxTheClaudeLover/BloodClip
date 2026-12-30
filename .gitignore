@@ -1,0 +1,7 @@
+build/
+dist/
+*.exe
+*.cache*
+VERIFICATION.md
+CHECKLIST.md
+assets/sounds/src/

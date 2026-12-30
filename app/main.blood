@@ -1,0 +1,132 @@
+/// Startup, window creation and shutdown.
+namespace bloodclip
+
+pub const WAKE: u32 = 7001
+
+fn has_arg(name: str) -> bool needs { std.sys.Env } {
+    for a in std.os.args() { if a == name { return true } }
+    false
+}
+
+fn load(mut s: State) needs { std.sys.Fs } {
+    let t = std.sys.Fs.read_text(s.file) catch { _ => "" }
+    if t.is_empty() && (std.sys.Fs.exists(s.file) catch { _ => false }) { s.file = "" } // unreadable right now: use defaults and leave the file alone
+    if t.is_empty() { s.set.recording = false; return } // nothing is recorded until the welcome page is finished
+    s.set = bloodclip.settings.parse(t)
+    bloodclip.settings.upgrade(mut s.set, t)
+}
+
+fn pump(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State) needs { bloodclip.engine.Cap, std.sys.Fs, ui.WindowHost } {
+    // The same loop as `ui.Window.run_with`, written out so `update` can use the engine directly.
+    let (drv, step) = ui.engine.RunDriver.begin(mut sh, mut scene, 16)
+    let done = false
+    let scale: u32 = 100
+    let calm = false
+    let back_to = ui.Id.none()
+    let menu_from = ui.Id.none()
+    // After Tab scrolls the page: 2 until that frame is drawn, 1 until it is the one on screen, 0 when Tab may go on.
+    let settling: u32 = 0
+    let shown: u64 = 0
+    let leaving: Option<(f32, f32)> = .None
+    defer { if !done { drv.abort(mut scene) } }
+    loop {
+        match move step {
+            .Done => break
+            .Draw => {
+                let (y, h, most) = scene.pane_info(pane_id(s))
+                s.scroll_y = y
+                s.scroll_h = h
+                s.scroll_most = most
+                draw(s, mut scene.draft)
+                if settling == 2 { settling = 1; shown = scene.frames_shown() }
+                let (d, n) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16)
+                drv = move d
+                step = move n
+            }
+            .On { msg } => {
+                let c = ui.dispatch_prepare(mut scene)
+                let dialog = !s.ask_delete.is_empty() || !s.rename.is_empty()
+                match msg {
+                    // Controls revealed by a scroll can take focus only once their frame is on screen, so a step waits instead of skipping them.
+                    .Tab(back) | .TabAgain(back) => {
+                        let again = msg is .TabAgain(_)
+                        if again && settling == 1 && scene.frames_shown() > shown { settling = 0 } // a new Tab waits for the step in progress
+                        if settling > 0 { c.after(std.time.millis(8), if again { .TabAgain(back) } else { .Tab(back) }) }
+                        else {
+                            let pane = if dialog || !s.menu.is_empty() || !s.clip_menu.is_empty() { ui.Id.none() } else { pane_id(s) } // Tab stays inside an open dialog or menu
+                            leaving = scene.step_focus(pane, back, if again { leaving } else { .None })
+                            if leaving is .Some(_) { settling = 2; scene.invalidate(); c.after(std.time.millis(8), .TabAgain(back)) }
+                        }
+                    }
+                    .Wheel(dy, precise) => scene.pane_wheel(pane_id(s), dy, precise)
+                    .ScrollTo(y) => { let _ = scene.pane_to(pane_id(s), y) }
+                    .PageBy(k) => { let (y, h, _most) = scene.pane_info(pane_id(s)); let _ = scene.pane_to(pane_id(s), std.num.max(y + h * k, 0.0)) }
+                    .FocusOn(id) => scene.reveal(pane_id(s), id)
+                    _ => {}
+                }
+                let opener = scene.focused()
+                let menu = !s.menu.is_empty() || !s.clip_menu.is_empty()
+                let page = s.page
+                update(mut s, move msg, mut c)
+                let now = !s.ask_delete.is_empty() || !s.rename.is_empty()
+                let menu_now = !s.menu.is_empty() || !s.clip_menu.is_empty()
+                if menu_now && !menu { menu_from = opener }
+                if now && !dialog { back_to = if menu { menu_from } else { opener } }
+                else if menu && !menu_now && s.page == page { c.focus(menu_from) } // the focused item left with its menu
+                if dialog && !now { c.focus(back_to) }
+                if s.set.ui_scale != scale {
+                    // The toolkit grows the window with the scale; keep the size the user chose, which may be all the screen has.
+                    scale = s.set.ui_scale
+                    let place = bloodclip.engine.query("placement")
+                    let _ = sh.set_ui_scale(scale.to_u64() * 10)
+                    let _ = bloodclip.engine.cmd("place\t$place")
+                    scene.invalidate()
+                }
+                if is_calm(s) != calm { calm = is_calm(s); scene.prefer(if calm { .Instant } else { .Full }) }
+                if !s.say.is_empty() { let _ = sh.a11y_announce(s.say, true); s.say = "" }
+                ui.dispatch_enqueue(mut scene, move c)
+                step = drv.after_on(mut scene)
+            }
+        }
+    }
+    done = true
+}
+
+fn run() -> u8 needs { bloodclip.engine.Cap, std.sys.Fs, std.sys.Env, ui.WindowHost } {
+    // Portable mode: a `data` folder beside the exe keeps everything there.
+    let beside = "${bloodclip.engine.query("exe_dir")}\\data"
+    let data = if std.sys.Fs.exists(beside) catch { _ => false } { beside } else { "${bloodclip.engine.query("appdata")}\\BloodClip" }
+    if bloodclip.engine.Cap.init(data, 0) == 1 { return 0 } // the running instance was brought forward
+    let s = State { file: "$data\\settings.json", set: bloodclip.settings.defaults(), live: bloodclip.engine.Live {}, player: bloodclip.engine.Player {} }
+    load(mut s)
+    if s.set.dir.is_empty() { s.set.dir = "${bloodclip.engine.query("videos")}\\BloodClip" }
+    let hidden = has_arg("--tray")
+    let sh = ui.Window.open(1180.0, 760.0, "BloodClip", if bloodclip.theme.preset(theme_id(s)).light { .Light } else { .Dark }, ui.SurfaceMode.Standard { start_hidden: hidden, min_w_pt: 720.0, min_h_pt: 520.0 })
+    if !sh.is_open() {
+        bloodclip.engine.Cap.fatal("BloodClip could not open its window. It needs a graphics driver with Direct3D 12 support.")
+        bloodclip.engine.Cap.shutdown()
+        return 2
+    }
+    defer sh.close()
+    s.host = sh.host_handle()
+    let _ = sh.font(ui.FACE_REGULAR, "Segoe UI Variable Text", 0)
+    let _ = bloodclip.engine.cmd("attach\tBloodClip")
+    apply_caption(s)
+    if !s.set.window.is_empty() { let _ = bloodclip.engine.cmd("place\t${s.set.window}") }
+    let logo = std.sys.Fs.read("${bloodclip.engine.query("exe_dir")}\\assets\\logo.rgba") catch { _ => [] }
+    if logo.len() == 96 * 96 * 4 { s.logo = ui.WindowHost.image(s.host, 0, logo, 96, 96).to_u32() }
+    commit(mut s)
+    bloodclip.engine.Cap.start()
+    let _ = bloodclip.engine.cmd("lists")
+    let scene = ui.Scene.new<Msg>(1180.0, 760.0)
+    // The first tick arrives as a host event; from then on each tick schedules the next.
+    let _ = ui.WindowHost.post_event(s.host, ui.engine.EV_HOTKEY.to_u64(), 0, WAKE.to_i64(), 0)
+    pump(mut sh, mut scene, mut s)
+    save_file(s)
+    bloodclip.engine.Cap.shutdown()
+    0
+}
+
+pub fn main() -> u8 {
+    provide { bloodclip.engine.Cap, ui.WindowHost, std.sys.Host } { run() }
+}

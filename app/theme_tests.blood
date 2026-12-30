@@ -1,0 +1,37 @@
+namespace bloodclip.theme_tests
+
+test "every theme meets WCAG AA contrast" {
+    for p in bloodclip.theme.PRESETS {
+        for on in [p.hex[0], p.hex[1], p.hex[2], p.hex[3], p.hex[4]] {
+            assert bloodclip.theme.contrast(p.hex[8], on) >= 7.0
+            assert bloodclip.theme.contrast(p.hex[9], on) >= 4.5
+        }
+        for on in [p.hex[0], p.hex[1], p.hex[2]] {
+            for ink in [p.hex[10], p.hex[11], p.hex[12]] { assert bloodclip.theme.contrast(ink, on) >= 4.5 }
+            assert bloodclip.theme.contrast(p.hex[6], on) >= 3.0
+            assert bloodclip.theme.contrast(p.hex[7], on) >= 3.0
+        }
+    }
+}
+
+test "any custom accent stays visible and its button text readable" {
+    for id in ["midnight", "graphite", "arctic", "contrast"] {
+        for c in ["000000", "FFFFFF", "0000FF", "FFFF00", "7F7F7F", "F0445E", "00FF00", "330000"] {
+            let a = bloodclip.theme.accent_hex(id, c)
+            assert bloodclip.theme.contrast(a, bloodclip.theme.preset(id).hex[0]) >= 3.0
+            let (fill, ink) = bloodclip.theme.fill_of(a)
+            assert bloodclip.theme.contrast(fill, ink) >= 4.5
+        }
+    }
+}
+
+test "system theme follows Windows" {
+    assert bloodclip.theme.resolve("system", true, false) == "arctic" && bloodclip.theme.resolve("system", false, false) == "midnight"
+    assert bloodclip.theme.resolve("system", true, true) == "contrast" && bloodclip.theme.resolve("ocean", true, true) == "ocean"
+}
+
+test "hex colours parse, print and reject junk" {
+    assert bloodclip.theme.parse_hex("#ff365C") == .Some(0xFF365C)
+    assert bloodclip.theme.parse_hex("ff36") == .None && bloodclip.theme.parse_hex("zzzzzz") == .None
+    assert bloodclip.theme.hex_text(0xFF365C) == "FF365C" && bloodclip.theme.hex_text(10) == "00000A"
+}

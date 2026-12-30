@@ -1,0 +1,19 @@
+/// BloodClip: instant replay for Windows. Application logic, settings, library and UI live here;
+/// `native/bloodcap.dll` (built from ../engine) supplies capture, encoding, audio and shell hooks.
+Package {
+    name: "bloodclip"
+    version: "1.0.0"
+    entry: "bloodclip.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "motion" },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["bc_*"]
+        windows: Link {
+            libs: ["bloodcap"]
+            lib_dirs: ["native"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

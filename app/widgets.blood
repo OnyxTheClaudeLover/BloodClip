@@ -1,0 +1,320 @@
+/// The control set. Colours come from `Pal`, text sizes from `T`, motion from `bloodclip.timing`.
+namespace bloodclip.kit
+
+@derive(Copy, Eq) pub enum Ic { Home, Film, Record, Mic, Key, Drive, Palette, Gear, Save, Pause, Play, Folder, Star, StarOn, Trash, Pencil, Search, Refresh, Check, Close, Down, Back, Expand, Volume, Grid, List, Bolt, Plus, Alert, Bell, Wave, Person, More, Right, Info, Screen, Sort, Undo }
+
+fn pt(k: f32, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: x * k, y: y * k } }
+
+fn poly(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, xy: [f32]) {
+    let i: u64 = 0
+    while i + 3 < xy.len {
+        c.line(pt(k, xy[i], xy[i + 1]), pt(k, xy[i + 2], xy[i + 3]), st)
+        i += 2
+    }
+}
+
+/// Line icons on a 24 unit grid with a constant 1.6 unit stroke.
+pub fn icon<M>(mut v: ui.View<M>, key: str, ic: Ic, size: f32, ink: ui.Color) {
+    let k = size / 24.0
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        let st = ui.canvas.StrokeStyle { width: 1.6 * k, ink }
+        let tau: f32 = 6.2831855
+        match ic {
+            .Home => { poly(mut c, k, st, [4.0, 11.0, 12.0, 4.0, 20.0, 11.0]); poly(mut c, k, st, [6.0, 10.0, 6.0, 19.5, 18.0, 19.5, 18.0, 10.0]); poly(mut c, k, st, [10.0, 19.5, 10.0, 14.0, 14.0, 14.0, 14.0, 19.5]) }
+            .Film => { poly(mut c, k, st, [4.0, 5.5, 20.0, 5.5, 20.0, 18.5, 4.0, 18.5, 4.0, 5.5]); poly(mut c, k, st, [8.0, 5.5, 8.0, 18.5]); poly(mut c, k, st, [16.0, 5.5, 16.0, 18.5]); poly(mut c, k, st, [4.0, 12.0, 8.0, 12.0]); poly(mut c, k, st, [16.0, 12.0, 20.0, 12.0]) }
+            .Record => { c.arc(pt(k, 12.0, 12.0), 8.0 * k, 0.0, tau, st); c.arc(pt(k, 12.0, 12.0), 1.6 * k, 0.0, tau, ui.canvas.StrokeStyle { width: 3.2 * k, ink }) }
+            .Mic => { c.arc(pt(k, 12.0, 7.0), 3.0 * k, 3.1415927, tau, st); c.arc(pt(k, 12.0, 11.0), 3.0 * k, 0.0, 3.1415927, st); poly(mut c, k, st, [9.0, 7.0, 9.0, 11.0]); poly(mut c, k, st, [15.0, 7.0, 15.0, 11.0]); c.arc(pt(k, 12.0, 11.0), 6.5 * k, 0.0, 3.1415927, st); poly(mut c, k, st, [12.0, 17.5, 12.0, 20.5]) }
+            .Key => { poly(mut c, k, st, [3.5, 6.5, 20.5, 6.5, 20.5, 17.5, 3.5, 17.5, 3.5, 6.5]); poly(mut c, k, st, [8.0, 14.0, 16.0, 14.0]); poly(mut c, k, st, [7.0, 10.0, 8.0, 10.0]); poly(mut c, k, st, [11.5, 10.0, 12.5, 10.0]); poly(mut c, k, st, [16.0, 10.0, 17.0, 10.0]) }
+            .Drive => { poly(mut c, k, st, [4.0, 13.0, 7.0, 5.5, 17.0, 5.5, 20.0, 13.0, 20.0, 18.5, 4.0, 18.5, 4.0, 13.0, 20.0, 13.0]); poly(mut c, k, st, [15.5, 15.8, 17.0, 15.8]) }
+            .Palette => { c.arc(pt(k, 12.0, 12.0), 8.0 * k, 0.0, tau, st); c.arc(pt(k, 12.0, 12.0), 4.0 * k, -1.5707964, 1.5707964, ui.canvas.StrokeStyle { width: 8.0 * k, ink }) }
+            .Gear => { c.arc(pt(k, 12.0, 12.0), 3.0 * k, 0.0, tau, st); c.arc(pt(k, 12.0, 12.0), 6.6 * k, 0.0, tau, st); for i in 0..8u64 { let a = i.to_f32() * 0.7853982; let (x, y) = (std.f32.cos(a), std.f32.sin(a)); c.line(pt(k, 12.0 + x * 6.6, 12.0 + y * 6.6), pt(k, 12.0 + x * 9.0, 12.0 + y * 9.0), st) } }
+            .Save => { poly(mut c, k, st, [12.0, 4.0, 12.0, 14.5]); poly(mut c, k, st, [7.5, 10.0, 12.0, 14.5, 16.5, 10.0]); poly(mut c, k, st, [4.5, 15.5, 4.5, 19.5, 19.5, 19.5, 19.5, 15.5]) }
+            .Pause => { let b = ui.canvas.StrokeStyle { width: 3.4 * k, ink }; poly(mut c, k, b, [8.5, 6.0, 8.5, 18.0]); poly(mut c, k, b, [15.5, 6.0, 15.5, 18.0]) }
+            .Play => c.tri_solid(pt(k, 7.5, 5.0), pt(k, 19.0, 12.0), pt(k, 7.5, 19.0), ink, 0)
+            .Folder => poly(mut c, k, st, [3.5, 18.5, 3.5, 6.0, 9.5, 6.0, 11.5, 8.5, 20.5, 8.5, 20.5, 18.5, 3.5, 18.5])
+            .Star => star(mut c, k, st)
+            .StarOn => { star(mut c, k, st); for i in 0..5u64 { let a = i.to_f32() * 1.2566371 - 1.5707964; let (x, y) = (std.f32.cos(a), std.f32.sin(a)); let (p, q) = (std.f32.cos(a + 0.6283185), std.f32.sin(a + 0.6283185)); let (r, s) = (std.f32.cos(a - 0.6283185), std.f32.sin(a - 0.6283185)); c.tri_solid(pt(k, 12.0 + x * 8.4, 12.6 + y * 8.4), pt(k, 12.0 + p * 3.6, 12.6 + q * 3.6), pt(k, 12.0 + r * 3.6, 12.6 + s * 3.6), ink, 0); c.tri_solid(pt(k, 12.0, 12.6), pt(k, 12.0 + p * 3.6, 12.6 + q * 3.6), pt(k, 12.0 + r * 3.6, 12.6 + s * 3.6), ink, 0) } }
+            .Trash => { poly(mut c, k, st, [4.5, 7.0, 19.5, 7.0]); poly(mut c, k, st, [9.0, 7.0, 9.0, 4.5, 15.0, 4.5, 15.0, 7.0]); poly(mut c, k, st, [6.5, 7.0, 7.5, 19.5, 16.5, 19.5, 17.5, 7.0]); poly(mut c, k, st, [10.3, 10.5, 10.3, 16.0]); poly(mut c, k, st, [13.7, 10.5, 13.7, 16.0]) }
+            .Pencil => { poly(mut c, k, st, [5.0, 19.0, 6.0, 15.0, 16.0, 5.0, 19.0, 8.0, 9.0, 18.0, 5.0, 19.0]); poly(mut c, k, st, [13.8, 7.2, 16.8, 10.2]) }
+            .Search => { c.arc(pt(k, 10.5, 10.5), 5.5 * k, 0.0, tau, st); poly(mut c, k, st, [14.6, 14.6, 19.5, 19.5]) }
+            .Refresh => { c.arc(pt(k, 12.0, 12.0), 7.0 * k, 0.5, 5.4, st); poly(mut c, k, st, [16.6, 3.6, 16.6, 7.2, 13.0, 7.2]) }
+            .Check => poly(mut c, k, ui.canvas.StrokeStyle { width: 2.0 * k, ink }, [5.5, 12.5, 10.0, 17.0, 18.5, 7.5])
+            .Close => { poly(mut c, k, st, [6.5, 6.5, 17.5, 17.5]); poly(mut c, k, st, [17.5, 6.5, 6.5, 17.5]) }
+            .Down => poly(mut c, k, st, [6.5, 9.5, 12.0, 15.0, 17.5, 9.5])
+            .Back => { poly(mut c, k, st, [10.5, 6.0, 4.5, 12.0, 10.5, 18.0]); poly(mut c, k, st, [4.5, 12.0, 19.5, 12.0]) }
+            .Expand => { poly(mut c, k, st, [4.5, 9.5, 4.5, 4.5, 9.5, 4.5]); poly(mut c, k, st, [14.5, 4.5, 19.5, 4.5, 19.5, 9.5]); poly(mut c, k, st, [19.5, 14.5, 19.5, 19.5, 14.5, 19.5]); poly(mut c, k, st, [9.5, 19.5, 4.5, 19.5, 4.5, 14.5]) }
+            .Volume => { poly(mut c, k, st, [4.0, 9.5, 7.5, 9.5, 12.0, 5.5, 12.0, 18.5, 7.5, 14.5, 4.0, 14.5, 4.0, 9.5]); c.arc(pt(k, 12.0, 12.0), 4.0 * k, -0.9, 0.9, st); c.arc(pt(k, 12.0, 12.0), 7.5 * k, -0.9, 0.9, st) }
+            .Grid => { poly(mut c, k, st, [4.5, 4.5, 10.5, 4.5, 10.5, 10.5, 4.5, 10.5, 4.5, 4.5]); poly(mut c, k, st, [13.5, 4.5, 19.5, 4.5, 19.5, 10.5, 13.5, 10.5, 13.5, 4.5]); poly(mut c, k, st, [4.5, 13.5, 10.5, 13.5, 10.5, 19.5, 4.5, 19.5, 4.5, 13.5]); poly(mut c, k, st, [13.5, 13.5, 19.5, 13.5, 19.5, 19.5, 13.5, 19.5, 13.5, 13.5]) }
+            .List => { poly(mut c, k, st, [4.5, 6.5, 19.5, 6.5]); poly(mut c, k, st, [4.5, 12.0, 19.5, 12.0]); poly(mut c, k, st, [4.5, 17.5, 19.5, 17.5]) }
+            .Bolt => poly(mut c, k, st, [13.0, 3.5, 6.0, 13.5, 11.5, 13.5, 10.5, 20.5, 18.0, 10.0, 12.5, 10.0, 13.0, 3.5])
+            .Plus => { poly(mut c, k, st, [12.0, 5.5, 12.0, 18.5]); poly(mut c, k, st, [5.5, 12.0, 18.5, 12.0]) }
+            .Bell => { poly(mut c, k, st, [5.0, 17.0, 6.8, 14.5, 6.8, 10.0]); c.arc(pt(k, 12.0, 10.0), 5.2 * k, 3.1415927, tau, st); poly(mut c, k, st, [17.2, 10.0, 17.2, 14.5, 19.0, 17.0, 5.0, 17.0]); poly(mut c, k, st, [10.2, 20.0, 13.8, 20.0]) }
+            .Wave => { poly(mut c, k, st, [4.5, 10.5, 4.5, 13.5]); poly(mut c, k, st, [8.2, 7.5, 8.2, 16.5]); poly(mut c, k, st, [12.0, 4.5, 12.0, 19.5]); poly(mut c, k, st, [15.8, 8.0, 15.8, 16.0]); poly(mut c, k, st, [19.5, 10.5, 19.5, 13.5]) }
+            .Person => { c.arc(pt(k, 12.0, 5.2), 1.8 * k, 0.0, tau, st); poly(mut c, k, st, [4.5, 9.5, 9.5, 10.8, 14.5, 10.8, 19.5, 9.5]); poly(mut c, k, st, [9.8, 10.8, 9.8, 14.5, 7.8, 20.0]); poly(mut c, k, st, [14.2, 10.8, 14.2, 14.5, 16.2, 20.0]); poly(mut c, k, st, [9.8, 14.5, 14.2, 14.5]) }
+            .More => { for x in [6.0f32, 12.0, 18.0] { c.arc(pt(k, x, 12.0), 0.8 * k, 0.0, tau, ui.canvas.StrokeStyle { width: 1.7 * k, ink }) } }
+            .Right => poly(mut c, k, st, [9.5, 6.5, 15.0, 12.0, 9.5, 17.5])
+            .Info => { c.arc(pt(k, 12.0, 12.0), 8.0 * k, 0.0, tau, st); poly(mut c, k, st, [12.0, 11.0, 12.0, 16.0]); poly(mut c, k, st, [12.0, 7.9, 12.0, 8.5]) }
+            .Screen => { poly(mut c, k, st, [3.5, 5.0, 20.5, 5.0, 20.5, 16.0, 3.5, 16.0, 3.5, 5.0]); poly(mut c, k, st, [8.5, 19.5, 15.5, 19.5]); poly(mut c, k, st, [12.0, 16.0, 12.0, 19.5]) }
+            .Sort => { poly(mut c, k, st, [4.5, 7.0, 19.5, 7.0]); poly(mut c, k, st, [4.5, 12.0, 14.5, 12.0]); poly(mut c, k, st, [4.5, 17.0, 9.5, 17.0]) }
+            .Undo => { poly(mut c, k, st, [8.5, 5.0, 4.5, 9.0, 8.5, 13.0]); poly(mut c, k, st, [4.5, 9.0, 14.0, 9.0]); c.arc(pt(k, 14.0, 14.0), 5.0 * k, -1.5707964, 1.5707964, st); poly(mut c, k, st, [14.0, 19.0, 9.0, 19.0]) }
+            .Alert => { poly(mut c, k, st, [12.0, 4.5, 20.5, 19.0, 3.5, 19.0, 12.0, 4.5]); poly(mut c, k, st, [12.0, 10.0, 12.0, 14.0]); poly(mut c, k, st, [12.0, 16.2, 12.0, 16.9]) }
+        }
+    })
+}
+
+fn star(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle) {
+    for i in 0..10u64 {
+        let a = i.to_f32() * 0.6283185 - 1.5707964
+        let b = a + 0.6283185
+        let r: f32 = if i % 2 == 0 { 8.4 } else { 3.6 }
+        let q: f32 = if i % 2 == 0 { 3.6 } else { 8.4 }
+        c.line(pt(k, 12.0 + std.f32.cos(a) * r, 12.6 + std.f32.sin(a) * r), pt(k, 12.0 + std.f32.cos(b) * q, 12.6 + std.f32.sin(b) * q), st)
+    }
+}
+
+/// Spring toward `to`, or jump there when motion is off.
+pub fn ease<M>(mut v: ui.View<M>, name: str, to: f32, tok: motion.Token, p: bloodclip.theme.Pal) -> f32 {
+    if p.calm { to } else { v.spring(name, to, tok) }
+}
+
+/// The type scale. Nothing sets a font size any other way.
+@derive(Copy, Eq) pub enum T { Title, Action, Head, Body, Strong, Number, Small, Tag }
+
+pub fn font(t: T, p: bloodclip.theme.Pal) -> ui.Font {
+    let (size, face): (f32, u8) = match t {
+        .Title => (22.0, ui.FACE_SEMIBOLD), .Action => (15.0, ui.FACE_SEMIBOLD), .Head => (15.0, ui.FACE_SEMIBOLD), .Body => (13.5, ui.FACE_REGULAR)
+        .Strong => (13.5, ui.FACE_MEDIUM), .Number => (13.5, ui.FACE_MEDIUM), .Small => (12.5, ui.FACE_REGULAR), .Tag => (12.0, ui.FACE_SEMIBOLD)
+    }
+    ui.Font { tabular_digits: t == .Number || t == .Tag, ..ui.Font.sized(size * p.k, face) }
+}
+
+/// Control heights grow with the text so nothing clips at 150%.
+pub fn tall(h: f32, p: bloodclip.theme.Pal) -> f32 { h * std.num.max(1.0, p.k) }
+
+pub fn text<M>(mut v: ui.View<M>, key: str, s: str, t: T, ink: ui.Color, p: bloodclip.theme.Pal) {
+    let st = v.style(ui.Style { font: font(t, p), color: .Some(ink) })
+    v.text(key, s, st)
+}
+
+/// Text that fills the width and wraps.
+pub fn para<M>(mut v: ui.View<M>, key: str, s: str, t: T, ink: ui.Color, p: bloodclip.theme.Pal) {
+    let f = font(t, p)
+    let st = v.style(ui.Style { font: ui.Font { line_height: f.size_pt * 1.45, ..f }, color: .Some(ink) })
+    v.text_box(key, s, .Fill, .Hug, st)
+}
+
+/// One line cut to `w` points with an ellipsis, measured with the real font.
+pub fn clip<M>(mut v: ui.View<M>, key: str, s: str, w: f32, t: T, ink: ui.Color, p: bloodclip.theme.Pal) {
+    let f = font(t, p)
+    if v.measure_text(s, f) <= w { text(mut v, key, s, t, ink, p); return }
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    let lo: u64 = 0
+    while lo < n { let mid = (lo + n + 1) / 2; if v.measure_text(cut(s, mid), f) <= w { lo = mid } else { n = mid - 1 } }
+    text(mut v, key, cut(s, lo), t, ink, p)
+    v.describe_label(s)
+}
+
+fn cut(s: str, n: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    for ch in s.chars() { if i >= n { break }; out.push_char(ch); i += 1 }
+    out.push("…")
+    out
+}
+
+@derive(Copy, Eq) pub enum Kind { Primary, Plain, Ghost, Danger }
+
+/// Hover progress 0..1 of a control in the current scope.
+fn warm<M>(mut v: ui.View<M>, key: str, p: bloodclip.theme.Pal) -> f32 {
+    let on = v.is_hovered(v.scope_id().child(key))
+    ui.clamp01(ease(mut v, "hv-$key", if on { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+}
+
+fn lit(base: ui.Color, p: bloodclip.theme.Pal, t: f32) -> ui.Color { ui.Color.over_srgb(base, if p.light { ui.Color.srgb(0, 0, 0, 1.0) } else { ui.Color.srgb(255, 255, 255, 1.0) }, 0.09 * t) }
+
+pub fn button<M: std.Clone>(mut v: ui.View<M>, key: str, label: str, ic: Option<Ic>, kind: Kind, p: bloodclip.theme.Pal, move msg: M) {
+    let h = warm(mut v, key, p)
+    let red = ui.Color.from_rgb(if p.light { 0xB3213A } else { 0xC9304A }, 1.0)
+    let (bg, ink) = match kind { .Primary => (p.fill, p.on_fill), .Plain => (p.control, p.text), .Ghost => (p.hover.with_alpha(0.0), ui.Color.mix_srgb(p.muted, p.text, h)), .Danger => (red, ui.Color.srgb(255, 255, 255, 1.0)) }
+    let face = match kind { .Ghost => p.hover.with_alpha(0.0), .Plain => ui.Color.mix_srgb(p.control, p.hover, h), _ => lit(bg, p, h) }
+    let outline = p.line == p.outline // the contrast theme draws every control's edge
+    let st = v.style(ui.Style { focus_for: v.scope_id().child(key), pad: ui.Insets.xy(if kind == .Ghost && !outline { 0.0 } else { 12.0 }, 0.0), radius: 6.0, bg: .Some(face), border_w: if outline { 1.0 } else { 0.0 }, border: .Some(p.outline), pressed_bg: .Some(if kind == .Ghost { bg } else { ui.Color.over_srgb(bg, ui.Color.srgb(0, 0, 0, 1.0), 0.18) }) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: tall(34.0, p) }, align: .Center, justify: .Center, gap: 8.0, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        if ic is .Some(i) { icon(mut v, "i", i, 17.0 * p.k, ink) }
+        text(mut v, "t", label, .Strong, ink, p)
+    }
+}
+
+/// An icon-only button with an accessible name and a tooltip once the pointer rests on it.
+pub fn icon_button<M: std.Clone>(mut v: ui.View<M>, key: str, name: str, ic: Ic, ink: ui.Color, p: bloodclip.theme.Pal, move msg: M) {
+    let side = tall(32.0, p)
+    v.stack("$key-w", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let h = warm(mut v, key, p)
+        let st = v.style(ui.Style { focus_for: v.scope_id().child(key), radius: 6.0, bg: .Some(p.hover.with_alpha(h)), pressed_bg: .Some(p.line), border_w: if p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline) })
+        v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.on_click(msg.clone())
+            v.describe_label(name)
+            icon(mut v, "i", ic, 18.0 * p.k, ink)
+        }
+        tooltip(mut v, key, name, side + 6.0, p)
+    }
+}
+
+/// Fades in below the control named `key` in this scope. The slow curve doubles as the delay.
+pub fn tooltip<M>(mut v: ui.View<M>, key: str, words: str, drop: f32, p: bloodclip.theme.Pal) {
+    let on = v.is_hovered(v.scope_id().child(key))
+    let t = v.spring("tip-$key", if on { 1.0 } else { 0.0 }, bloodclip.timing.tip())
+    if !on || t < 0.93 { return }
+    let a = if p.calm { 1.0 } else { ui.clamp01((t - 0.93) / 0.05) }
+    let w = v.measure_text(words, font(.Small, p)) + 18.0
+    let hold = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: (drop - 6.0 - w) / 2.0, top: drop, right: 0.0, bottom: 0.0 }, opacity: a })
+    v.col("tip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: drop + tall(26.0, p) }, style: hold }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 5.0, bg: .Some(if p.light { p.text } else { p.hover }), border_w: 1.0, border: .Some(p.outline.with_alpha(0.5)) })
+        v.row("b", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall(26.0, p) }, align: .Center, justify: .Center, style: st }) { mut v => text(mut v, "t", words, .Small, if p.light { p.bg } else { p.text }, p) }
+    }
+}
+
+pub fn toggle<M: std.Clone>(mut v: ui.View<M>, key: str, label: str, on: bool, p: bloodclip.theme.Pal, move msg: M) {
+    let t = ui.clamp01(ease(mut v, "tg-$key", if on { 1.0 } else { 0.0 }, bloodclip.timing.toggle(), p))
+    let k = std.num.max(1.0, p.k)
+    // Off is an outlined track with a small knob, on is filled with a large one, so the state never rests on colour.
+    let knob = (10.0 + 4.0 * t) * k
+    let st = v.style(ui.Style { focus_for: v.scope_id().child(key), corners: .Capsule, bg: .Some(ui.Color.mix_srgb(p.bg, p.fill, t)), border_w: 1.5, border: .Some(ui.Color.mix_srgb(p.outline, if p.line == p.outline { p.outline } else { p.fill }, t)), pad: ui.Insets { left: (5.0 + 15.0 * t) * k, top: 0.0, right: 0.0, bottom: 0.0 } })
+    v.row(key, ui.Box { w: .Fixed { pt: 40.0 * k }, h: .Fixed { pt: 24.0 * k }, align: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_switch(on)
+        v.describe_label(label)
+        let ks = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.mix_srgb(p.muted, p.on_fill, t)) })
+        v.rect("k", ui.Box { w: .Fixed { pt: knob }, h: .Fixed { pt: knob }, style: ks })
+    }
+}
+
+@derive(Copy) pub struct Range { pub lo: f32, pub hi: f32, pub step: f32 = 1.0, pub width: f32 = 300.0 }
+
+pub fn snap(r: Range, x: f32) -> f32 { std.num.clamp(r.lo + std.f32.round((x - r.lo) / r.step) * r.step, r.lo, r.hi) }
+
+/// Drag, click anywhere on the track, arrow keys, Page Up/Down, Home and End.
+pub fn slider<M: std.Clone>(mut v: ui.View<M>, key: str, label: str, value: f32, shown: str, r: Range, p: bloodclip.theme.Pal, send: |f32| -> M) {
+    let ratio = ui.clamp01((value - r.lo) / std.num.max(r.hi - r.lo, 0.001))
+    let at = ui.clamp01(ease(mut v, "sl-$key", ratio, bloodclip.timing.slider(), p))
+    let travel = r.width - 16.0
+    v.stack(key, ui.Box { w: .Fixed { pt: r.width }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let owner = v.scope_id().child("hit")
+        let h = warm(mut v, "hit", p)
+        v.stack("art", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                let ts = v.style(ui.Style { corners: .Capsule, bg: .Some(p.outline), clip_children: true })
+                v.row("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: ts }) { mut v =>
+                    let fs = v.style(ui.Style { bg: .Some(p.accent) })
+                    v.rect("fill", ui.Box { w: .Fixed { pt: at * travel + 8.0 }, h: .Fill, style: fs })
+                }
+            }
+            let ps = v.style(ui.Style { pad: ui.Insets { left: at * travel, top: 0.0, right: 0.0, bottom: 0.0 } })
+            v.row("knobs", ui.Box { w: .Fill, h: .Fill, align: .Center, style: ps }) { mut v =>
+                let ks = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.mix_srgb(p.accent, p.text, 0.25 * h)), border_w: 3.0, border: .Some(p.bg), focus_for: owner })
+                v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: ks })
+            }
+        }
+        let hs = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("hit", "", .Fill, .Fill, hs, send(snap(r, value + r.step)))
+        v.describe_range(value, r.lo, r.hi, true, true)
+        v.describe_label(label)
+        v.describe(0u8, shown)
+        v.on_drag(|ev: ui.DragEvent| -> Option<M> {
+            if ev.kind is .Cancel { return .None }
+            let next = snap(r, r.lo + ui.clamp01((ev.x - ev.rect.x - 8.0) / travel) * (r.hi - r.lo))
+            if next == value { .None } else { .Some(send(next)) }
+        })
+        let big = std.num.max(r.step, (r.hi - r.lo) / 10.0)
+        v.on_key(.Left, ui.Mods {}, send(snap(r, value - r.step)))
+        v.on_key(.Down, ui.Mods {}, send(snap(r, value - r.step)))
+        v.on_key(.Right, ui.Mods {}, send(snap(r, value + r.step)))
+        v.on_key(.Up, ui.Mods {}, send(snap(r, value + r.step)))
+        v.on_key(.PageDown, ui.Mods {}, send(snap(r, value - big)))
+        v.on_key(.PageUp, ui.Mods {}, send(snap(r, value + big)))
+        v.on_key(.Home, ui.Mods {}, send(r.lo))
+        v.on_key(.End, ui.Mods {}, send(r.hi))
+    }
+}
+
+/// Options of one choice in a single track. Wraps to more rows when `room` is short.
+pub fn segments<M: std.Clone>(mut v: ui.View<M>, key: str, what: str, room: f32, items: Vec<(str, bool, bool, M)>, p: bloodclip.theme.Pal) {
+    let f = font(.Strong, p)
+    let rows: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..items.len() {
+        let w = v.measure_text(items[i].0, f) + 24.0
+        if used + w > room - 6.0 && used > 0.0 { rows.push([]); used = 0.0 }
+        rows[rows.len() - 1].push(i)
+        used += w
+    }
+    let ts = v.style(ui.Style { radius: 7.0, bg: .Some(p.control), pad: ui.Insets.all(3.0), border_w: if p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline) })
+    v.col(key, ui.Box { w: .Hug, gap: 2.0, style: ts }) { mut v =>
+        for r in 0..rows.len() {
+            v.row_ix(r, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                for i in rows[r] {
+                    let (label, on, ok, msg) = items[i].clone()
+                    let id = v.scope_id().index(i)
+                    let h = ui.clamp01(ease(mut v, "h$i", if v.is_hovered(id) && ok && !on { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+                    let t = ui.clamp01(ease(mut v, "s$i", if on { 1.0 } else { 0.0 }, bloodclip.timing.toggle(), p))
+                    let st = v.style(ui.Style { focus_for: id, radius: 5.0, pad: ui.Insets.xy(12.0, 0.0), bg: .Some(ui.Color.mix_srgb(ui.Color.mix_srgb(p.control, p.hover, h), ui.Color.mix_srgb(p.control, p.text, 0.14), t)), border_w: 1.0, border: .Some(p.outline.with_alpha(t)), opacity: if ok { 1.0 } else { 0.45 } })
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: tall(28.0, p) }, align: .Center, style: st }) { mut v =>
+                        if ok { v.on_click(msg.clone()) }
+                        v.describe_radio(on)
+                        v.describe_label(if ok { "$what: $label" } else { "$what: $label, not available on this PC" })
+                        text(mut v, "t", label, .Strong, ui.Color.mix_srgb(p.muted, p.text, std.num.max(h, t)), p)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Level or usage bar, `ratio` in 0..1.
+pub fn meter<M>(mut v: ui.View<M>, key: str, label: str, ratio: f32, w: f32, ink: ui.Color, p: bloodclip.theme.Pal) {
+    let ts = v.style(ui.Style { corners: .Capsule, bg: .Some(p.outline.with_alpha(0.45)), clip_children: true })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 6.0 }, style: ts }) { mut v =>
+        v.describe_label(label)
+        let fs = v.style(ui.Style { bg: .Some(ink) })
+        v.rect("f", ui.Box { w: .Fixed { pt: std.num.max(ui.clamp01(ratio) * w, 0.01) }, h: .Fill, style: fs })
+    }
+}
+
+/// How hotkeys are shown everywhere.
+pub fn keycap<M>(mut v: ui.View<M>, key: str, label: str, ink: ui.Color, line: ui.Color, p: bloodclip.theme.Pal) {
+    let st = v.style(ui.Style { radius: 4.0, pad: ui.Insets.xy(7.0, 0.0), border_w: 1.0, border: .Some(line) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: tall(22.0, p) }, align: .Center, style: st }) { mut v => text(mut v, "t", label, .Tag, ink, p) }
+}
+
+/// A titled run of settings. Rows are separated by hairlines; there is no box around them.
+/// Section titles are announced as headings.
+pub fn group<M>(mut v: ui.View<M>, key: str, title: str, p: bloodclip.theme.Pal, body: |mut ui.View<M>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        if !title.is_empty() { v.row("h", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v => text(mut v, "t", title, .Head, p.text, p); v.describe_heading() } }
+        body(mut v)
+    }
+}
+
+pub fn rule<M>(mut v: ui.View<M>, key: str, p: bloodclip.theme.Pal) {
+    let st = v.style(ui.Style { bg: .Some(p.line) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// Title and explanation on the left, one control on the right.
+pub fn setting<M>(mut v: ui.View<M>, key: str, title: str, detail: str, p: bloodclip.theme.Pal, control: |mut ui.View<M>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        rule(mut v, "r", p)
+        v.row("row", ui.Box { align: .Center, gap: 24.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            v.col("l", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                para(mut v, "t", title, .Strong, p.text, p)
+                if !detail.is_empty() { para(mut v, "d", detail, .Small, p.muted, p) }
+            }
+            control(mut v)
+        }
+    }
+}

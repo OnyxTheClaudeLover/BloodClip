@@ -1,0 +1,1187 @@
+/// Every screen. Pure functions from `State` to view; all behaviour is in `bloodclip.update`.
+namespace bloodclip
+
+fn side_w(v: ui.View<Msg>, p: bloodclip.theme.Pal) -> f32 { if v.vp().w < 860.0 * std.num.max(p.k, 1.0) { 60.0 } else { 196.0 * std.num.max(p.k, 1.0) } }
+fn margin(v: ui.View<Msg>) -> f32 { if v.vp().w < 860.0 { 20.0 } else { 36.0 } }
+/// Content width: settings stay at a readable measure, Home and Clips use the window.
+fn room(v: ui.View<Msg>, p: bloodclip.theme.Pal, most: f32) -> f32 { std.num.min(v.vp().w - side_w(v, p) - margin(v) * 2.0, most) }
+priv const FORM: f32 = 760.0
+priv const WIDE: f32 = 2400.0
+
+fn fill_label(s: State) -> str {
+    let held = std.num.min((s.live.buf_ms / 1000).to_u32(), s.set.seconds)
+    if held >= s.set.seconds { "Ready to save the last ${bloodclip.settings.length_label(s.set.seconds)}" } else { "Buffering, $held of ${bloodclip.settings.length_label(s.set.seconds)} held" }
+}
+
+/// Name, explanation, icon and colour of what the recorder is doing. The icon differs per state, so colour is never alone.
+fn status(s: State, p: bloodclip.theme.Pal) -> (str, str, bloodclip.kit.Ic, ui.Color) {
+    match s.live.status {
+        2 => if s.live.saving > 0 { ("Saving", "Writing your clip. Recording continues.", .Save, p.accent) } else { ("Recording", fill_label(s), .Record, p.accent) }
+        3 => ("Paused", "Nothing is being recorded.", .Pause, p.muted)
+        4 => ("Capture unavailable", if s.live.message.is_empty() { "Waiting for the source to come back." } else { s.live.message.clone() }, .Alert, p.warn)
+        5 => ("Encoder unavailable", s.live.message.clone(), .Alert, p.error)
+        _ => ("Starting", "Getting the capture source ready.", .Refresh, p.muted)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = pal_of(s)
+    v.key(ui.KeyIn.Hotkey { id: WAKE }, ui.Mods {}, .Tick)
+    if !s.live.visible { return }
+    if s.theme_from is .Some(old) && !p.calm {
+        // The target flips between 0 and 1 on each change, so one named spring covers every switch.
+        let odd = s.theme_n % 2 == 1
+        let t = ui.clamp01(v.spring("theme", if odd { 1.0 } else { 0.0 }, bloodclip.timing.theme()))
+        p = bloodclip.theme.blend(old, p, if odd { t } else { 1.0 - t })
+    } else { let _ = v.spring("theme", 0.0, bloodclip.timing.theme()) }
+    if s.full && !s.playing.is_empty() { draw_fullscreen(s, mut v); return }
+    shortcuts(s, mut v)
+    // One full-window stack, so overlays share the window's own origin.
+    v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        main_view(s, p, mut v)
+        if !s.notice.is_empty() { snackbar(s, p, mut v) }
+        if !s.ask_delete.is_empty() || !s.rename.is_empty() { dialog(s, p, mut v) }
+    }
+}
+
+fn main_view(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text) })
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        sidebar(s, p, mut v)
+        let enter = v.style(ui.Style { fade_enter: !p.calm, enter_dy: if p.calm { 0.0 } else { 4.0 }, group_opacity: true, transition: .Curve(bloodclip.timing.page().enter) })
+        v.stack(page_key(s), ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let m = margin(v)
+                v.col("page", ui.Box { gap: 32.0, pad: ui.Insets { left: m, top: 28.0, right: m, bottom: 48.0 } }) { mut v =>
+                    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev => match ev.kind { .Wheel { dx: _, dy, precise } => .Send(.Wheel(dy, precise)), _ => .Pass } }
+                    if !s.clip_menu.is_empty() { v.on_click(.Cancel); v.describe_label("Close actions") } // a click anywhere else closes the menu
+                    if !s.set.welcomed { welcome(s, p, mut v) } else {
+                        match s.page {
+                            .Home => home(s, p, mut v)
+                            .Clips => if s.playing.is_empty() { library(s, p, mut v) } else { player(s, p, mut v) }
+                            .Recording => recording(s, p, mut v)
+                            .Audio => audio(s, p, mut v)
+                            .Voice => voice(s, p, mut v)
+                            .Hotkeys => hotkeys(s, p, mut v)
+                            .Alerts => alerts(s, p, mut v)
+                            .Storage => storage(s, p, mut v)
+                            .Appearance => appearance(s, p, mut v)
+                            .Access => access(s, p, mut v)
+                            .General => general(s, p, mut v)
+                        }
+                    }
+                }
+            }
+            scrollbar(s, p, mut v)
+        }
+    }
+}
+
+/// Position indicator and drag handle at the window edge. Hidden when everything fits.
+fn scrollbar(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    if s.scroll_most < 2.0 || s.scroll_h < 40.0 { return }
+    let long = s.scroll_h - 8.0
+    let thumb = std.num.max(long * s.scroll_h / (s.scroll_h + s.scroll_most), 36.0)
+    let at = bloodclip.kit.ease(mut v, "bar", std.num.min(s.scroll_y, s.scroll_most), bloodclip.timing.slider(), p)
+    let over = v.is_hovered(v.scope_id().child("bar").child("lane"))
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End, style: clear }) { mut v =>
+        let box_st = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.stack("lane", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fill, style: box_st }) { mut v =>
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { if ev.kind is .Cancel { .None } else { .Some(.ScrollTo(ui.clamp01((ev.y - ev.rect.y - 4.0 - thumb / 2.0) / std.num.max(long - thumb, 1.0)) * s.scroll_most)) } })
+            v.decorative()
+            let pad = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: if over { 3.0 } else { 5.0 }, top: 4.0 + (long - thumb) * ui.clamp01(at / s.scroll_most), right: 0.0, bottom: 0.0 } })
+            v.col("pos", ui.Box { w: .Fill, h: .Fill, style: pad }) { mut v =>
+                let ts = v.style(ui.Style { overlay: true, blocks_input: false, corners: .Capsule, bg: .Some(p.outline.with_alpha(if over { 0.95 } else { 0.55 })) })
+                v.rect("t", ui.Box { w: .Fixed { pt: if over { 8.0 } else { 5.0 } }, h: .Fixed { pt: thumb }, style: ts })
+            }
+        }
+    }
+}
+
+fn shortcuts(s: State, mut v: ui.View<Msg>) {
+    v.key(.Tab, ui.Mods {}, .Tab(false))
+    v.key(.Tab, ui.Mods { shift: true }, .Tab(true))
+    let pages: [Page; 9] = [.Home, .Clips, .Recording, .Audio, .Voice, .Hotkeys, .Alerts, .Storage, .Appearance]
+    if s.set.welcomed { for i in 0..9u64 { v.key(ui.KeyIn.Char { ch: 49 + i.to_u32() }, ui.Mods { cmd: true }, .Nav(pages[i])) } }
+    if !s.ask_delete.is_empty() || !s.rename.is_empty() || !s.menu.is_empty() || !s.clip_menu.is_empty() { v.key(.Escape, ui.Mods {}, .Cancel); return }
+    v.key(.PageDown, ui.Mods {}, .PageBy(0.85))
+    v.key(.PageUp, ui.Mods {}, .PageBy(-0.85))
+    if !s.playing.is_empty() {
+        v.key(.Space, ui.Mods {}, .PlayPause)
+        v.key(.Left, ui.Mods {}, .Skip(-5000))
+        v.key(.Right, ui.Mods {}, .Skip(5000))
+        v.key(ui.KeyIn.Char { ch: 102 }, ui.Mods {}, .Fullscreen)
+        v.key(.Escape, ui.Mods {}, if s.full { .Fullscreen } else { .ClosePlayer })
+    }
+}
+
+fn sidebar(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let w = side_w(v, p)
+    let slim = w < 100.0
+    let st = v.style(ui.Style { bg: .Some(p.nav), border_w: 0.0 })
+    v.col("side", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st }) { mut v =>
+        v.row("brand", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 18.0, right: 0.0, bottom: 14.0 } }) { mut v =>
+            if s.logo != 0 { v.image("logo", ui.Size { w: 26.0, h: 26.0 }, ui.ImageId { raw: s.logo }); v.decorative() }
+            if !slim { bloodclip.kit.text(mut v, "name", "BloodClip", .Head, p.text, p) }
+        }
+        v.scroll("links", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("in", ui.Box { gap: 1.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+                if s.set.welcomed {
+                    nav(mut v, s, p, "Home", .Home, .Home, slim)
+                    nav(mut v, s, p, "Clips", .Film, .Clips, slim)
+                    v.spacer("gap", .Fill, .Fixed { pt: 18.0 })
+                    nav(mut v, s, p, "Recording", .Screen, .Recording, slim)
+                    nav(mut v, s, p, "Audio", .Mic, .Audio, slim)
+                    nav(mut v, s, p, "Voice clipping", .Wave, .Voice, slim)
+                    nav(mut v, s, p, "Hotkeys", .Key, .Hotkeys, slim)
+                    nav(mut v, s, p, "Overlay & sounds", .Bell, .Alerts, slim)
+                    nav(mut v, s, p, "Storage", .Drive, .Storage, slim)
+                    nav(mut v, s, p, "Appearance", .Palette, .Appearance, slim)
+                    nav(mut v, s, p, "Accessibility", .Person, .Access, slim)
+                    nav(mut v, s, p, "General", .Gear, .General, slim)
+                }
+            }
+        }
+        if s.set.welcomed && s.page != .Home {
+            let (label, detail, ic, ink) = status(s, p)
+            v.row("status", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets { left: if slim { 21.0 } else { 18.0 }, top: 10.0, right: 8.0, bottom: 14.0 } }) { mut v =>
+                v.describe_label("$label. $detail")
+                bloodclip.kit.icon(mut v, "i-${s.live.status}", ic, 18.0, ink)
+                if !slim { bloodclip.kit.clip(mut v, "t", label, w - 56.0, .Small, p.muted, p) }
+            }
+        }
+    }
+}
+
+fn nav(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, label: str, ic: bloodclip.kit.Ic, page: Page, slim: bool) {
+    let on = s.page == page
+    let t = ui.clamp01(bloodclip.kit.ease(mut v, "on-$label", if on { 1.0 } else { 0.0 }, bloodclip.timing.nav(), p))
+    let h = ui.clamp01(bloodclip.kit.ease(mut v, "hv-$label", if v.is_hovered(v.scope_id().child(label)) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+    let ink = ui.Color.mix_srgb(p.muted, p.text, std.num.max(t, h))
+    let st = v.style(ui.Style { focus_for: v.scope_id().child(label), radius: 6.0, clip_children: true, bg: .Some(p.hover.with_alpha(std.num.max(t * 0.9, h * 0.6))), border_w: if on && p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline) })
+    v.row(label, ui.Box { h: .Fixed { pt: bloodclip.kit.tall(34.0, p) }, align: .Center, gap: 10.0, style: st }) { mut v =>
+        v.on_click(.Nav(page))
+        v.describe_label(label)
+        v.describe(if on { ui.SELECTED } else { 0u8 }, "")
+        // The marker grows from the middle of the row it lands on.
+        let bar = v.style(ui.Style { bg: .Some(p.accent.with_alpha(t)), radius: 1.5 })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: std.num.max(16.0 * t, 0.01) }, style: bar })
+        bloodclip.kit.icon(mut v, "i", ic, 18.0, ink)
+        if !slim { bloodclip.kit.text(mut v, "t", label, .Strong, ink, p) }
+    }
+}
+
+fn header(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, title: str, detail: str) {
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        bloodclip.kit.text(mut v, "t", title, .Title, p.text, p)
+        v.describe_heading()
+        if !detail.is_empty() { bloodclip.kit.para(mut v, "d", detail, .Body, p.muted, p) }
+    }
+}
+
+/// A settings page: one readable column.
+fn form(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, title: str, detail: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col("form", ui.Box { w: .Fixed { pt: room(v, p, FORM) }, gap: 32.0 }) { mut v =>
+        header(mut v, p, title, detail)
+        body(mut v)
+    }
+}
+
+fn source_name(s: State) -> str {
+    for x in s.sources { if x.id == s.set.source { return x.name.clone() } }
+    if !s.live.source.is_empty() { return s.live.source.clone() }
+    if s.set.source.starts_with("window:") { let q = s.set.source.split("|"); return if q.len() > 1 { q[1].clone() } else { "Chosen window" } }
+    "Primary display"
+}
+
+fn encoder_name(s: State) -> str {
+    let e = s.live.encoder.clone()
+    if e.is_empty() { return "Detecting" }
+    if e.contains("software") { "CPU" } else if e.contains("AMD") { "AMD graphics card" } else if e.contains("NVIDIA") { "NVIDIA graphics card" } else if e.contains("Intel") { "Intel graphics" } else { e }
+}
+
+fn quality_name(q: str) -> str { match q { "saver" => "Smaller files", "balanced" => "Balanced", "ultra" => "Ultra", "custom" => "Custom", _ => "High" } }
+
+fn low_disk(s: State) -> bool { s.live.total_mb > 0 && s.live.free_mb < s.set.low_disk_gb.to_u64() * 1024 }
+
+// ---------------------------------------------------------------- welcome
+
+fn welcome(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let w = room(v, p, 640.0)
+    v.col("welcome", ui.Box { w: .Fixed { pt: w }, gap: 28.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        header(mut v, p, "Set up BloodClip", "BloodClip keeps the last few moments of your game in memory. Nothing is written to disk until you save a clip, and nothing is recorded until you press Start recording.")
+        v.col("rows", ui.Box {}) { mut v =>
+            bloodclip.kit.rule(mut v, "r0", p)
+            picker(mut v, s, p, "source", "What to record", source_name(s), .Source, chosen_source(s), source_items(s), w)
+            bloodclip.kit.setting(mut v, "len", "Clip length", "How much each clip goes back.", p) { mut v => lengths(mut v, s, p, w * 0.6) }
+            bloodclip.kit.setting(mut v, "key", "Save clip hotkey", if s.bind_note.is_empty() { "Works in any game." } else { s.bind_note }, p) { mut v => bind_box(mut v, s, p, 0) }
+            bloodclip.kit.setting(mut v, "mic", "Record your microphone", "", p) { mut v => bloodclip.kit.toggle(mut v, "t", "Record your microphone", s.set.mic, p, .Flip(.Mic)) }
+            bloodclip.kit.rule(mut v, "r9", p)
+        }
+        v.row("go", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "b", "Start recording", .Some(.Record), .Primary, p, .Begin) }
+    }
+}
+
+// ---------------------------------------------------------------- home
+
+/// The replay as a strip of tape. The lit part is footage in memory, ending at "now" on the right. Saving cuts it with a flash.
+fn tape(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
+    let ready = std.num.min(s.live.buf_ms.to_f32() / (s.set.seconds.to_f32() * 1000.0), 1.0)
+    let live = s.live.status == 2 || s.live.status == 4
+    let held = if live { ui.clamp01(bloodclip.kit.ease(mut v, "held", ready, bloodclip.timing.settle(), p)) } else { 0.0 }
+    let cut = ui.clamp01(bloodclip.kit.ease(mut v, "cut", if s.flash > 0 { 1.0 } else { 0.0 }, bloodclip.timing.settle(), p))
+    v.col("tape", ui.Box { gap: 6.0 }) { mut v =>
+        let bg = v.style(ui.Style { radius: 5.0, bg: .Some(p.control), clip_children: true, border_w: if p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline) })
+        v.stack("strip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, style: bg }) { mut v =>
+            v.describe_label("Replay memory. ${fill_label(s)}")
+            v.row("held", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                let fs = v.style(ui.Style { bg: .Some(p.accent.with_alpha(0.3 + 0.6 * cut)) })
+                v.rect("f", ui.Box { w: .Fixed { pt: std.num.max(held * w - 3.0, 0.01) }, h: .Fill, style: fs })
+                let ns = v.style(ui.Style { bg: .Some(if live { p.accent } else { p.outline }) })
+                v.rect("now", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: ns })
+            }
+            v.row("marks", ui.Box { w: .Fill, h: .Fill, justify: .SpaceEvenly, align: .End }) { mut v =>
+                let ms = v.style(ui.Style { bg: .Some(p.text.with_alpha(0.22)) })
+                for i in 0..11u64 { v.row_ix(i, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: if i == 5 { 14.0 } else { 7.0 } }, style: ms }) { mut _v => } }
+            }
+        }
+        v.row("ends", ui.Box { w: .Fixed { pt: w } }) { mut v =>
+            bloodclip.kit.text(mut v, "a", "${bloodclip.settings.length_label(s.set.seconds)} ago", .Small, p.muted, p)
+            v.space()
+            bloodclip.kit.text(mut v, "b", "Now", .Small, p.muted, p)
+        }
+    }
+}
+
+fn save_button(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal) {
+    let live = s.set.recording && (s.live.status == 2 || (s.live.status == 4 && s.live.buf_ms > 0))
+    let h = ui.clamp01(bloodclip.kit.ease(mut v, "save-h", if v.is_hovered(v.scope_id().child("save")) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+    let ink = if live { p.on_fill } else { p.muted }
+    let st = v.style(ui.Style { focus_for: v.scope_id().child("save"), radius: 8.0, border_w: if p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline), bg: .Some(if live { ui.Color.over_srgb(p.fill, ui.Color.srgb(255, 255, 255, 1.0), 0.1 * h) } else { p.control }), pad: ui.Insets { left: 20.0, top: 0.0, right: 16.0, bottom: 0.0 }, pressed_bg: .Some(ui.Color.over_srgb(p.fill, ui.Color.srgb(0, 0, 0, 1.0), 0.18)) })
+    v.row("save", ui.Box { w: .Hug, h: .Fixed { pt: bloodclip.kit.tall(48.0, p) }, align: .Center, gap: 12.0, style: st }) { mut v =>
+        if live { v.on_click(.Save) }
+        v.describe_label(if live { "Save clip, last ${bloodclip.settings.length_label(s.set.seconds)}" } else { "Save clip, unavailable while nothing is recorded" })
+        bloodclip.kit.text(mut v, "t", if s.live.saving > 0 { "Saving clip" } else { "Save clip" }, .Action, ink, p)
+        if s.set.hk_save != 0 { bloodclip.kit.keycap(mut v, "k", bloodclip.settings.hotkey_label(s.set.hk_save), ink, ink.with_alpha(0.55), p) }
+    }
+}
+
+fn home(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let w = room(v, p, WIDE)
+    let (label, detail, ic, ink) = status(s, p)
+    v.col("now", ui.Box { gap: 20.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            bloodclip.kit.icon(mut v, "i-${s.live.status}-${s.live.saving > 0}", ic, 26.0, ink)
+            v.col("txt", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                bloodclip.kit.text(mut v, "t", label, .Title, p.text, p)
+                v.describe_heading()
+                bloodclip.kit.para(mut v, "s", detail, .Body, p.muted, p)
+            }
+            bloodclip.kit.button(mut v, "pause", if s.set.recording { "Pause" } else { "Resume" }, .Some(if s.set.recording { .Pause } else { .Play }), .Plain, p, .Flip(.Recording))
+        }
+        tape(mut v, s, p, w)
+        v.row("act", ui.Box { align: .Center, gap: 24.0 }) { mut v =>
+            save_button(mut v, s, p)
+            quick(mut v, p, "Game audio", s.set.sys_audio, .SysAudio)
+            quick(mut v, p, "Microphone", s.set.mic, .Mic)
+            if w > 720.0 { quick(mut v, p, "Voice clipping", s.set.voice, .Voice) }
+        }
+    }
+    problems(s, p, mut v)
+    choices_row(s, p, mut v, w)
+    v.col("recent", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("h", ui.Box { align: .Center }) { mut v =>
+            bloodclip.kit.text(mut v, "t", "Recent clips", .Head, p.text, p)
+            v.describe_heading()
+            v.space()
+            if s.clips.len() > 0 { bloodclip.kit.button(mut v, "all", "All clips", .None, .Ghost, p, .Nav(.Clips)) }
+        }
+        if s.clips.is_empty() { bloodclip.kit.para(mut v, "none", "Press ${bloodclip.settings.hotkey_label(s.set.hk_save)} during a game and the clip shows up here.", .Body, p.muted, p) }
+        else { cards(mut v, s, p, s.clips, w, if w > 1000.0 { 4 } else if w > 560.0 { 3 } else { 2 }, 1) }
+    }
+    v.col("foot", ui.Box { gap: 10.0 }) { mut v =>
+        bloodclip.kit.rule(mut v, "r", p)
+        v.row("d", ui.Box { align: .Center }) { mut v =>
+            bloodclip.kit.text(mut v, "t", "Clips use ${bloodclip.settings.size_label(library_bytes(s))}. ${bloodclip.settings.size_label(s.live.free_mb * 1048576)} free on this drive.", .Small, p.muted, p)
+            v.space()
+            bloodclip.kit.button(mut v, "x", if s.diag { "Hide diagnostics" } else { "Show diagnostics" }, .None, .Ghost, p, .Flip(.Diag))
+        }
+        if s.diag { diagnostics(s, p, mut v) }
+    }
+}
+
+/// Things that need attention, each with the page that fixes it.
+fn problems(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let list: Vec<(str, str, Page)> = []
+    if s.set.mic && s.live.mic_ok < 0 { list.push(("The microphone is not available. Check that it is plugged in and that Windows lets desktop apps use it.", "Audio settings", .Audio)) }
+    if low_disk(s) { list.push(("Storage is low, ${bloodclip.settings.size_label(s.live.free_mb * 1048576)} left. Clips will stop saving when the drive is full.", "Storage settings", .Storage)) }
+    if (s.live.hk_err >> 1 & 1) == 1 && s.binding.is_none() { list.push(("Another app is using ${bloodclip.settings.hotkey_label(s.set.hk_save)}, so it does not save clips.", "Change hotkey", .Hotkeys)) }
+    if s.live.status == 5 { list.push(("Nothing is being recorded. A lower frame rate, a lower resolution or the H.264 codec usually fixes this.", "Recording settings", .Recording)) }
+    if list.is_empty() { return }
+    v.col("problems", ui.Box { gap: 10.0 }) { mut v =>
+        for i in 0..list.len() {
+            let (words, action, page) = list[i].clone()
+            v.row_ix(i, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                v.describe_live_polite()
+                bloodclip.kit.icon(mut v, "i", .Alert, 20.0, p.warn)
+                bloodclip.kit.para(mut v, "t", words, .Body, p.text, p)
+                bloodclip.kit.button(mut v, "b", action, .None, .Plain, p, .Nav(page))
+            }
+        }
+    }
+}
+
+/// The settings people change between games, without leaving Home.
+fn choices_row(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>, w: f32) {
+    let (ow, oh) = bloodclip.settings.output_size(s.set.height, s.src_w, s.src_h)
+    let cells: Vec<(str, str, str)> = [("source", "Source", source_name(s)), ("len", "Clip length", bloodclip.settings.length_label(s.set.seconds)), ("res", "Resolution", bloodclip.settings.height_label(s.set.height)), ("fps", "Frame rate", "${s.set.fps} FPS"), ("q", "Quality", quality_name(s.set.quality))]
+    v.col("quick", ui.Box {}) { mut v =>
+        bloodclip.kit.rule(mut v, "r1", p)
+        v.row("cells", ui.Box { pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            for i in 0..cells.len() {
+                let (id, name, value) = cells[i].clone()
+                let on = s.options == id
+                let cw = w / 5.0
+                let h = ui.clamp01(bloodclip.kit.ease(mut v, "h-$id", if on || v.is_hovered(v.scope_id().child(id)) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+                let st = v.style(ui.Style { focus_for: v.scope_id().child(id), radius: 6.0, bg: .Some(p.hover.with_alpha(h * 0.8)), pad: ui.Insets.xy(10.0, 8.0) })
+                v.col(id, ui.Box { w: .Fixed { pt: cw }, gap: 2.0, style: st }) { mut v =>
+                    v.on_click(.Options(id.clone()))
+                    v.describe_label("$name, $value")
+                    v.describe(if on { ui.EXPANDED } else { 0u8 }, "")
+                    bloodclip.kit.text(mut v, "n", name, .Small, p.muted, p)
+                    bloodclip.kit.clip(mut v, "v", value, cw - 22.0, .Strong, p.text, p)
+                }
+            }
+        }
+        if !s.options.is_empty() {
+            let drop = v.style(ui.Style { fade_enter: !p.calm, enter_dy: if p.calm { 0.0 } else { -4.0 }, transition: .Curve(bloodclip.timing.drop().enter), pad: ui.Insets { left: 10.0, top: 6.0, right: 0.0, bottom: 14.0 } })
+            v.col("open-${s.options}", ui.Box { style: drop }) { mut v =>
+                match s.options {
+                    "source" => options_list(mut v, p, .Source, chosen_source(s), source_items(s), w - 10.0)
+                    "len" => lengths(mut v, s, p, w)
+                    "res" => heights(mut v, s, p, w)
+                    "fps" => rates(mut v, s, p, w)
+                    _ => qualities(mut v, s, p, w)
+                }
+                if s.options == "res" && s.set.height > oh { v.spacer("g", .Fill, .Fixed { pt: 8.0 }); bloodclip.kit.para(mut v, "note", "Your source is smaller, so clips are $ow x $oh.", .Small, p.muted, p) }
+            }
+        }
+        bloodclip.kit.rule(mut v, "r2", p)
+    }
+}
+
+fn lengths(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
+    let items: Vec<(str, bool, bool, Msg)> = []
+    for x in bloodclip.settings.LENGTHS { items.push((bloodclip.settings.length_short(x), s.set.seconds == x, true, .Slide(.Seconds, x.to_f32()))) }
+    bloodclip.kit.segments(mut v, "len", "Clip length", w, items, p)
+}
+fn heights(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
+    let items: Vec<(str, bool, bool, Msg)> = []
+    for i in 0..8u64 { items.push((bloodclip.settings.height_label(bloodclip.settings.HEIGHTS[i]), s.set.height == bloodclip.settings.HEIGHTS[i], true, .Slide(.Height, i.to_f32()))) }
+    bloodclip.kit.segments(mut v, "res", "Resolution", w, items, p)
+}
+fn rates(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
+    let items: Vec<(str, bool, bool, Msg)> = []
+    for x in bloodclip.settings.FPS_PRESETS { items.push(("$x", s.set.fps == x, true, .Slide(.Fps, x.to_f32()))) }
+    bloodclip.kit.segments(mut v, "fps", "Frame rate", w, items, p)
+}
+fn qualities(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
+    let items: Vec<(str, bool, bool, Msg)> = []
+    for q in ["saver", "balanced", "high", "ultra", "custom"] { items.push((quality_name(q), s.set.quality == q, true, .Pick(.Quality, q.clone()))) }
+    bloodclip.kit.segments(mut v, "q", "Quality", w, items, p)
+}
+
+fn quick(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, label: str, on: bool, f: Flag) {
+    v.row(label, ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        bloodclip.kit.toggle(mut v, "sw", label, on, p, .Flip(f))
+        bloodclip.kit.text(mut v, "t", label, .Body, p.text, p)
+    }
+}
+
+fn tenth(x: i64) -> str { if x < 0 { "Not reported" } else { "${x / 10}.${x % 10}%" } }
+
+fn diagnostics(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let rows: Vec<(str, str)> = [
+        ("Capture rate", if s.live.status == 2 { "${s.live.cap_fps10 / 10} of ${s.set.fps} FPS" } else { "Not recording" })
+        ("Clip size", if s.live.out_w > 0 { "${s.live.out_w} x ${s.live.out_h}" } else { "Not known yet" })
+        ("Encoder", encoder_name(s)), ("Frames dropped", "${s.live.dropped}"), ("Encode time", "${bloodclip.settings.tenths(s.live.enc_lat_us.to_f64() / 1000.0)} ms"), ("Last save took", if s.live.save_ms < 0 { "No save yet" } else { "${s.live.save_ms} ms" })
+        ("BloodClip CPU", tenth(s.live.cpu10)), ("BloodClip GPU", tenth(s.live.gpu10)), ("BloodClip memory", "${s.live.ram_mb} MB"), ("Replay memory", bloodclip.settings.size_label(s.live.buf_kb * 1024))
+    ]
+    v.col("diag", ui.Box { w: .Fixed { pt: room(v, p, 640.0) }, gap: 6.0 }) { mut v =>
+        let i: u64 = 0
+        while i < rows.len() {
+            v.row_ix(i, ui.Box { gap: 32.0 }) { mut v =>
+                for k in i..std.num.min(i + 2, rows.len()) {
+                    v.row_ix(k, ui.Box { w: .Fill }) { mut v =>
+                        bloodclip.kit.text(mut v, "a", rows[k].0, .Small, p.muted, p)
+                        v.space()
+                        bloodclip.kit.text(mut v, "b", rows[k].1, .Number, p.text, p)
+                    }
+                }
+            }
+            i += 2
+        }
+    }
+}
+
+// ---------------------------------------------------------------- clips
+
+fn thumb(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, c: bloodclip.engine.Clip, w: f32, h: f32, keys: Vec<(ui.KeyIn, ui.Id)>) {
+    let hot = ui.clamp01(bloodclip.kit.ease(mut v, "hot", if v.is_hovered(v.scope_id().child("th")) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+    let have = s.thumbs.lookup(c.path)
+    let shown = ui.clamp01(bloodclip.kit.ease(mut v, "in", if have is .Some(_) { 1.0 } else { 0.0 }, bloodclip.timing.settle(), p))
+    let box_st = v.style(ui.Style { focus_for: v.scope_id().child("th"), radius: 7.0, bg: .Some(p.control), clip_children: true, border_w: 2.0, border: .Some(if p.line == p.outline { p.outline } else { p.text.with_alpha(0.75 * hot) }) })
+    v.stack("th", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: box_st }) { mut v =>
+        v.on_click(if c.ok { .Play(c.path.clone()) } else { .Reveal(c.path.clone()) })
+        v.on_right_click(.ClipMenu(c.path.clone()))
+        for i in 0..keys.len() { v.on_key(keys[i].0, ui.Mods {}, .FocusOn(keys[i].1)) }
+        v.on_key(ui.KeyIn.F { n: 10 }, ui.Mods { shift: true }, .ClipMenu(c.path.clone()))
+        v.on_key(.Delete, ui.Mods {}, .AskDelete(c.path.clone()))
+        v.describe_label("Play ${c.name}, ${bloodclip.settings.length_label((c.dur_ms / 1000).to_u32())}, ${c.date}")
+        if have is .Some(id) {
+            if id != 0 { let r = v.style(ui.Style { radius: 6.0, opacity: shown }); v.image_styled("im", ui.Size { w, h }, ui.ImageId { raw: id }, r) }
+            else { v.row("bad", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => bloodclip.kit.icon(mut v, "i", .Film, 26.0, p.muted) } }
+        }
+        if c.dur_ms > 0 {
+            v.col("dl", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(7.0) }) { mut v =>
+                let ds = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.srgb(0, 0, 0, 0.8)), pad: ui.Insets.xy(6.0, 2.0) })
+                v.row("d", ui.Box { w: .Hug, style: ds }) { mut v => bloodclip.kit.text(mut v, "t", bloodclip.settings.clock(c.dur_ms), .Tag, ui.Color.srgb(255, 255, 255, 1.0), p) }
+            }
+        }
+    }
+}
+
+fn detail_line(c: bloodclip.engine.Clip) -> str {
+    if !c.ok { return "This file could not be read" }
+    "${c.date}, ${bloodclip.settings.height_label(c.h)} at ${c.fps} FPS, ${bloodclip.settings.size_label(c.size)}"
+}
+
+/// File names carry the date already; the title keeps the part people recognise.
+fn title_of(c: bloodclip.engine.Clip) -> str {
+    let n = c.name.len()
+    if n > 20 && c.name.is_char_boundary(n - 20) {
+        let tail = c.name[n - 20..n]
+        if tail.starts_with("_20") && tail[5..6] == "-" && tail[11..12] == "_" { return c.name[0..n - 20].clone() }
+    }
+    c.name.clone()
+}
+
+fn caption_h(p: bloodclip.theme.Pal) -> f32 { 40.0 * std.num.max(p.k, 1.0) }
+
+fn menu_items(c: bloodclip.engine.Clip, fav: bool) -> Vec<(str, bloodclip.kit.Ic, Msg)> {
+    [("Play", .Play, .Play(c.path.clone())), (if fav { "Remove from favorites" } else { "Add to favorites" }, if fav { .StarOn } else { .Star }, .Fav(c.name.clone())), ("Rename", .Pencil, .StartRename(c.path.clone()))
+     ("Show in folder", .Folder, .Reveal(c.path.clone())), ("Open in default player", .Expand, .OpenFile(c.path.clone())), ("Delete", .Trash, .AskDelete(c.path.clone()))]
+}
+
+/// The clip's actions. Sits over its own card, so it never leaves the window.
+fn clip_menu(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, c: bloodclip.engine.Clip, w: f32) {
+    let items = menu_items(c, s.set.favorites.contains(c.name))
+    let mw = std.num.min(w, 230.0 * std.num.max(p.k, 1.0))
+    let hold = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("menu", ui.Box { w: .Fill, h: .Fill, align: .End, style: hold }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.outline.with_alpha(0.6)), pad: ui.Insets.all(4.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3, fade_enter: !p.calm, transition: .Curve(bloodclip.timing.drop().enter), group_opacity: true })
+        v.col("m", ui.Box { w: .Fixed { pt: mw }, style: st }) { mut v =>
+            v.describe_label("Actions for ${title_of(c)}")
+            let menu_id = v.scope_id()
+            for i in 0..items.len() {
+                let (label, ic, msg) = items[i].clone()
+                let id = v.scope_id().index(i)
+                let h = ui.clamp01(bloodclip.kit.ease(mut v, "h$i", if v.is_hovered(id) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+                let rs = v.style(ui.Style { focus_for: id, overlay: true, radius: 5.0, bg: .Some(ui.Color.mix_srgb(p.surface, p.hover, h)), pad: ui.Insets.xy(10.0, 0.0) })
+                let ink = if i == 5 { p.error } else { p.text }
+                v.row_ix(i, ui.Box { h: .Fixed { pt: bloodclip.kit.tall(30.0, p) }, align: .Center, gap: 10.0, style: rs }) { mut v =>
+                    v.on_click(msg.clone())
+                    v.describe_label(label)
+                    if i > 0 { v.on_key(.Up, ui.Mods {}, .FocusOn(menu_id.index(i - 1))) }
+                    if i < 5 { v.on_key(.Down, ui.Mods {}, .FocusOn(menu_id.index(i + 1))) }
+                    bloodclip.kit.icon(mut v, "i", ic, 16.0, ink)
+                    bloodclip.kit.text(mut v, "t", label, .Body, ink, p)
+                }
+            }
+        }
+    }
+}
+
+fn card(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, c: bloodclip.engine.Clip, ix: u64, w: f32, keys: Vec<(ui.KeyIn, ui.Id)>) {
+    let th = w * 9.0 / 16.0
+    let fav = s.set.favorites.contains(c.name)
+    v.stack_ix(ix, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: th + 8.0 + caption_h(p) } }) { mut v =>
+        v.col("c", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            thumb(mut v, s, p, c, w, th, keys)
+            v.row("cap", ui.Box { h: .Fixed { pt: caption_h(p) }, align: .Start, gap: 4.0 }) { mut v =>
+                v.col("tx", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    bloodclip.kit.clip(mut v, "n", title_of(c), w - bloodclip.kit.tall(if fav { 58.0 } else { 38.0 }, p), .Strong, p.text, p)
+                    bloodclip.kit.clip(mut v, "d", if c.ok { c.date } else { "This file could not be read" }, w - bloodclip.kit.tall(38.0, p), .Small, p.muted, p)
+                }
+                if fav { v.row("star", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v => v.describe_label("Favorite"); bloodclip.kit.icon(mut v, "i", .StarOn, 16.0, p.accent) } }
+                bloodclip.kit.icon_button(mut v, "more", "More actions", .More, p.muted, p, .ClipMenu(c.path.clone()))
+            }
+        }
+        if s.clip_menu == c.path { clip_menu(mut v, s, p, c, w) }
+    }
+}
+
+fn thumb_id(grid: ui.Id, i: u64, cols: u64) -> ui.Id { grid.index(i / cols).index(i).child("c").child("th") }
+
+/// `rows` limits the grid; 0 shows everything, drawing only the rows near the viewport.
+fn cards(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, list: Vec<bloodclip.engine.Clip>, w: f32, cols: u64, rows: u64) {
+    let cw = (w - 16.0 * (cols - 1).to_f32()) / cols.to_f32()
+    let row_h = cw * 9.0 / 16.0 + 8.0 + caption_h(p)
+    let total = (list.len() + cols - 1) / cols
+    let n = if rows == 0 { total } else { std.num.min(rows, total) }
+    let (from, to) = if rows == 0 { near(s, row_h + 24.0, total) } else { (0u64, n) }
+    v.col("grid", ui.Box { gap: 24.0 }) { mut v =>
+        let grid = v.scope_id()
+        if from > 0 { v.spacer("above", .Fill, .Fixed { pt: from.to_f32() * (row_h + 24.0) - 24.0 }) }
+        for r in from..to {
+            v.row_ix(r, ui.Box { gap: 16.0 }) { mut v =>
+                for i in r * cols..std.num.min(list.len(), (r + 1) * cols) {
+                    let keys: Vec<(ui.KeyIn, ui.Id)> = []
+                    if i > 0 { keys.push((.Left, thumb_id(grid, i - 1, cols))) }
+                    if i + 1 < std.num.min(list.len(), n * cols) { keys.push((.Right, thumb_id(grid, i + 1, cols))) }
+                    if i >= cols { keys.push((.Up, thumb_id(grid, i - cols, cols))) }
+                    if i + cols < std.num.min(list.len(), n * cols) { keys.push((.Down, thumb_id(grid, i + cols, cols))) }
+                    card(mut v, s, p, list[i], i, cw, keys)
+                }
+            }
+        }
+        if to < n { v.spacer("below", .Fill, .Fixed { pt: (n - to).to_f32() * (row_h + 24.0) - 24.0 }) }
+    }
+}
+
+/// Rows within one screen of the viewport.
+fn near(s: State, step: f32, total: u64) -> (u64, u64) {
+    let h = std.num.max(s.scroll_h, 700.0)
+    let from = std.num.max((s.scroll_y - h) / step, 0.0).to_u64()
+    let to = ((s.scroll_y + h * 2.0) / step).to_u64() + 1
+    (std.num.min(from, total), std.num.min(to, total))
+}
+
+/// Index range whose thumbnails are worth loading. Matches `near`, independent of the column count.
+pub fn wanted(s: State) -> (u64, u64) {
+    let (a, b) = if s.set.list_view { near(s, 84.0, 100000) } else { near(s, 190.0, 100000) }
+    if s.set.list_view { (a, b) } else { (a / 2 * 2, b * 6) }
+}
+
+/// A one-line text box. Enter sends `done`.
+fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, p: bloodclip.theme.Pal, move done: Option<Msg>, send: |move str| -> Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0 * p.k), radius: 6.0, bg: .Some(p.control), color: .Some(if value.is_empty() { p.muted } else { p.text }), border_w: 1.0, border: .Some(p.outline), hover_border: .Some(p.text), focus_for: id, font: bloodclip.kit.font(.Body, p) })
+    v.field(key, label, value, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: bloodclip.kit.tall(34.0, p) }, style: st }) { move t => send(move t) }
+    if move done is .Some(m) { v.on_key(.Enter, ui.Mods {}, move m) }
+}
+
+priv const SORTS: [(str, str); 5] = [("newest", "Newest first"), ("oldest", "Oldest first"), ("longest", "Longest"), ("largest", "Largest"), ("name", "Name")]
+
+fn library(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let list = visible_clips(s)
+    let w = room(v, p, WIDE)
+    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.col("t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            bloodclip.kit.text(mut v, "a", "Clips", .Title, p.text, p)
+            v.describe_heading()
+            bloodclip.kit.text(mut v, "b", if s.clips.len() == 1 { "1 clip, ${bloodclip.settings.size_label(library_bytes(s))}" } else { "${s.clips.len()} clips, ${bloodclip.settings.size_label(library_bytes(s))}" }, .Body, p.muted, p)
+        }
+        bloodclip.kit.button(mut v, "f", "Open folder", .Some(.Folder), .Plain, p, .OpenFolder)
+    }
+    v.col("tools", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            field(mut v, "search", "Search clips", s.search, if w > 700.0 { 260.0 } else { 180.0 }, p, .None) { move t => .Pick(.Search, move t) }
+            let sort: str = "Sort"
+            for o in SORTS { if o.0 == s.sort { sort = o.1.clone() } }
+            bloodclip.kit.button(mut v, "sort", sort, .Some(.Sort), .Ghost, p, .Pick(.Menu, "sort"))
+            v.space()
+            bloodclip.kit.button(mut v, "fav", "Favorites", .Some(if s.fav_only { .StarOn } else { .Star }), if s.fav_only { .Plain } else { .Ghost }, p, .Flip(.FavOnly))
+            v.describe(if s.fav_only { ui.CHECKED } else { 0u8 }, "")
+            bloodclip.kit.icon_button(mut v, "g", if s.set.list_view { "Show as grid" } else { "Show as list" }, if s.set.list_view { .Grid } else { .List }, p.muted, p, .Flip(.ListView))
+            bloodclip.kit.icon_button(mut v, "r", "Refresh", .Refresh, p.muted, p, .Rescan)
+        }
+        if s.menu == "sort" {
+            let items: Vec<(str, bool, bool, Msg)> = []
+            for o in SORTS { items.push((o.1.clone(), s.sort == o.0, true, .Pick(.Sort, o.0.clone()))) }
+            bloodclip.kit.segments(mut v, "sorts", "Sort", w, items, p)
+        }
+    }
+    if s.clips.is_empty() {
+        v.col("empty", ui.Box { w: .Fixed { pt: std.num.min(w, 460.0) }, gap: 14.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+            bloodclip.kit.text(mut v, "t", "No clips yet", .Head, p.text, p)
+            bloodclip.kit.para(mut v, "d", "Press ${bloodclip.settings.hotkey_label(s.set.hk_save)} in a game to save the last ${bloodclip.settings.length_label(s.set.seconds)}. Clips go to ${s.set.dir}.", .Body, p.muted, p)
+            v.row("b", ui.Box { gap: 8.0 }) { mut v => bloodclip.kit.button(mut v, "k", "Change hotkey", .None, .Plain, p, .Nav(.Hotkeys)) }
+        }
+        return
+    }
+    if list.is_empty() { bloodclip.kit.para(mut v, "nomatch", if s.fav_only { "No favorites match. Turn off the Favorites filter to see every clip." } else { "No clip names match \"${s.search}\"." }, .Body, p.muted, p); return }
+    if s.set.list_view { rows_view(mut v, s, p, list, w) } else { cards(mut v, s, p, list, w, std.num.max((w / 280.0).to_u64(), 2), 0) }
+}
+
+fn rows_view(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, list: Vec<bloodclip.engine.Clip>, w: f32) {
+    let rh = std.num.max(84.0, 56.0 * p.k + 20.0)
+    let (from, to) = near(s, rh, list.len())
+    v.col("list", ui.Box {}) { mut v =>
+        let base = v.scope_id()
+        if from > 0 { v.spacer("above", .Fill, .Fixed { pt: from.to_f32() * rh }) }
+        for i in from..to {
+            let c = list[i].clone()
+            let fav = s.set.favorites.contains(c.name)
+            v.col_ix(i, ui.Box { h: .Fixed { pt: rh } }) { mut v =>
+                bloodclip.kit.rule(mut v, "r", p)
+                v.row("row", ui.Box { h: .Fill, align: .Center, gap: 14.0 }) { mut v =>
+                    let keys: Vec<(ui.KeyIn, ui.Id)> = []
+                    if i > 0 { keys.push((.Up, base.index(i - 1).child("row").child("th"))) }
+                    if i + 1 < list.len() { keys.push((.Down, base.index(i + 1).child("row").child("th"))) }
+                    thumb(mut v, s, p, c, 112.0, 63.0, keys)
+                    v.col("t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        bloodclip.kit.clip(mut v, "n", title_of(c), w - 340.0 * std.num.max(p.k, 1.0), .Strong, p.text, p)
+                        bloodclip.kit.clip(mut v, "d", detail_line(c), w - 340.0 * std.num.max(p.k, 1.0), .Small, p.muted, p)
+                    }
+                    clip_buttons(mut v, s, p, c, fav)
+                }
+            }
+        }
+        if to < list.len() { v.spacer("below", .Fill, .Fixed { pt: (list.len() - to).to_f32() * rh }) }
+    }
+}
+
+fn clip_buttons(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, c: bloodclip.engine.Clip, fav: bool) {
+    v.row("tools", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        bloodclip.kit.icon_button(mut v, "fav", if fav { "Remove from favorites" } else { "Add to favorites" }, if fav { .StarOn } else { .Star }, if fav { p.accent } else { p.muted }, p, .Fav(c.name.clone()))
+        bloodclip.kit.icon_button(mut v, "ren", "Rename", .Pencil, p.muted, p, .StartRename(c.path.clone()))
+        bloodclip.kit.icon_button(mut v, "dir", "Show in folder", .Folder, p.muted, p, .Reveal(c.path.clone()))
+        bloodclip.kit.icon_button(mut v, "del", "Delete", .Trash, p.muted, p, .AskDelete(c.path.clone()))
+    }
+}
+
+/// Video area: the current frame fitted into `w` by `h`.
+fn screen(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32, h: f32) {
+    let black = v.style(ui.Style { focus_for: v.scope_id().child("screen"), bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)), radius: if s.full { 0.0 } else { 8.0 }, clip_children: true })
+    v.stack("screen", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: black }) { mut v =>
+        v.on_click(.PlayPause)
+        v.describe_label(if s.player.playing { "Pause video" } else { "Play video" })
+        v.row("f", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if s.player.state == 4 { bloodclip.kit.clip(mut v, "e", s.player.error, w - 40.0, .Body, ui.Color.srgb(230, 232, 240, 1.0), p) }
+            else if s.frame_a != 0 && s.frame_w > 0 {
+                let k = std.num.min(w / s.frame_w.to_f32(), h / s.frame_h.to_f32())
+                v.image("frame", ui.Size { w: s.frame_w.to_f32() * k, h: s.frame_h.to_f32() * k }, ui.ImageId { raw: s.frame_a })
+            } else { bloodclip.kit.text(mut v, "l", "Loading", .Body, ui.Color.srgb(200, 202, 208, 1.0), p) }
+        }
+        // A paused video shows a play mark; it fades out the moment playback starts.
+        let a = ui.clamp01(bloodclip.kit.ease(mut v, "mark", if s.player.state >= 2 && s.player.state != 4 && !s.player.playing { 1.0 } else { 0.0 }, bloodclip.timing.toggle(), p))
+        if a > 0.02 { v.row("m", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let ms = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(0, 0, 0, 0.62)), opacity: a, group_opacity: true })
+            v.row("c", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center, style: ms }) { mut v => bloodclip.kit.icon(mut v, "i", .Play, 28.0, ui.Color.srgb(255, 255, 255, 1.0)) }
+        } }
+    }
+}
+
+fn transport(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
+    let dur = std.num.max(s.player.dur_ms, 1).to_f32()
+    v.row("ctl", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        bloodclip.kit.icon_button(mut v, "pp", if s.player.playing { "Pause" } else { "Play" }, if s.player.playing { .Pause } else { .Play }, p.text, p, .PlayPause)
+        bloodclip.kit.text(mut v, "t", "${bloodclip.settings.clock(s.player.pos_ms)} / ${bloodclip.settings.clock(s.player.dur_ms)}", .Number, p.muted, p)
+        let still = bloodclip.theme.Pal { calm: true, ..p }
+        bloodclip.kit.slider(mut v, "seek", "Position", std.num.min(s.player.pos_ms.to_f32(), dur), bloodclip.settings.clock(s.player.pos_ms), bloodclip.kit.Range { lo: 0.0, hi: dur, step: 50.0, width: std.num.max(w - 340.0 * std.num.max(p.k, 1.0), 120.0) }, still) { x => .Slide(.Seek, x) }
+        bloodclip.kit.icon(mut v, "vi", .Volume, 18.0, p.muted)
+        bloodclip.kit.slider(mut v, "vol", "Volume", s.set.volume.to_f32(), "${s.set.volume}%", bloodclip.kit.Range { lo: 0.0, hi: 100.0, width: 96.0 }, p) { x => .Slide(.Volume, x) }
+        bloodclip.kit.icon_button(mut v, "fs", if s.full { "Exit full screen" } else { "Full screen" }, .Expand, p.muted, p, .Fullscreen)
+    }
+}
+
+fn player(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let w = room(v, p, 1600.0)
+    let h = std.num.max(std.num.min(w * 9.0 / 16.0, v.vp().h - 220.0), 180.0)
+    let Option.Some(c) = clip_at(s, s.playing) else {
+        header(mut v, p, "Clip not found", "The file was moved or deleted outside BloodClip.")
+        v.row("b", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "back", "Back to clips", .Some(.Back), .Plain, p, .ClosePlayer) }
+        return
+    }
+    v.col("stage", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            bloodclip.kit.icon_button(mut v, "back", "Back to clips", .Back, p.text, p, .ClosePlayer)
+            v.col("t", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                bloodclip.kit.clip(mut v, "n", title_of(c), w - 220.0 * std.num.max(p.k, 1.0), .Head, p.text, p)
+                v.describe_heading()
+                bloodclip.kit.clip(mut v, "d", "${detail_line(c)}, ${c.codec}", w - 220.0 * std.num.max(p.k, 1.0), .Small, p.muted, p)
+            }
+            clip_buttons(mut v, s, p, c, s.set.favorites.contains(c.name))
+        }
+        screen(mut v, s, p, w, h)
+        if s.player.state == 4 { v.row("x", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "ext", "Open in default player", .Some(.Play), .Plain, p, .OpenFile(c.path.clone())) } }
+        else { transport(mut v, s, p, w) }
+    }
+}
+
+fn draw_fullscreen(s: State, mut v: ui.View<Msg>) {
+    shortcuts(s, mut v)
+    let p = bloodclip.theme.pal("midnight", s.set.accent, is_calm(s), s.set.text_size.to_f32() / 100.0)
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
+    let size = v.vp()
+    v.col("full", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        screen(mut v, s, p, size.w, size.h - 56.0)
+        v.col("tb", ui.Box { h: .Fixed { pt: 56.0 }, pad: ui.Insets.xy(20.0, 9.0) }) { mut v => transport(mut v, s, p, size.w - 40.0) }
+    }
+}
+
+// ---------------------------------------------------------------- settings building blocks
+
+fn shown_number(s: State, n: Num, value: str) -> str { if s.num_of == .Some(n) { s.num_text.clone() } else { value } }
+
+/// Title, slider and a box to type the exact value. `unit` follows the box.
+fn number(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, key: str, title: str, detail: str, value: u32, unit: str, n: Num) {
+    let r = range_of(n)
+    let spoken = if n == .OvlMs { "${bloodclip.settings.tenths(value.to_f64() / 1000.0)} seconds" } else { "$value $unit" }
+    let typed = if n == .OvlMs { bloodclip.settings.tenths(value.to_f64() / 1000.0) } else { "$value" }
+    bloodclip.kit.setting(mut v, key, title, detail, p) { mut v =>
+        v.row("n", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            bloodclip.kit.slider(mut v, "s", title, value.to_f32(), spoken, bloodclip.kit.Range { width: std.num.min(room(v, p, FORM) * 0.3, 220.0), ..r }, p) { x => .Slide(n, x) }
+            field(mut v, "box", title, shown_number(s, n, typed), 62.0 * std.num.max(p.k, 1.0), p, .Some(.ApplyNumber)) { move t => .Type(n, move t) }
+            v.row("u", ui.Box { w: .Fixed { pt: 32.0 * std.num.max(p.k, 1.0) } }) { mut v => bloodclip.kit.text(mut v, "t", unit, .Small, p.muted, p) }
+        }
+    }
+}
+
+fn switch(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, key: str, title: str, detail: str, on: bool, f: Flag) {
+    bloodclip.kit.setting(mut v, key, title, detail, p) { mut v => bloodclip.kit.toggle(mut v, "t", title, on, p, .Flip(f)) }
+}
+
+fn chosen_source(s: State) -> str { if s.set.source.is_empty() && s.sources.len() > 0 { s.sources[0].id.clone() } else { s.set.source.clone() } }
+fn source_items(s: State) -> Vec<(str, str, str)> {
+    let items: Vec<(str, str, str)> = []
+    for x in s.sources { items.push((x.id.clone(), x.name.clone(), x.detail.clone())) }
+    items
+}
+
+fn options_list(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, k: Text, chosen: str, items: Vec<(str, str, str)>, w: f32) {
+    v.col("list", ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        if items.is_empty() { bloodclip.kit.text(mut v, "none", "Looking for sources", .Body, p.muted, p) }
+        for i in 0..items.len() {
+            let (id, name, detail) = items[i].clone()
+            let on = id == chosen
+            let h = ui.clamp01(bloodclip.kit.ease(mut v, "h$i", if v.is_hovered(v.scope_id().index(i)) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+            let rs = v.style(ui.Style { focus_for: v.scope_id().index(i), radius: 5.0, bg: .Some(p.hover.with_alpha(h)), pad: ui.Insets.xy(8.0, 0.0) })
+            v.row_ix(i, ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: bloodclip.kit.tall(34.0, p) }, style: rs }) { mut v =>
+                v.on_click(.Pick(k, id.clone()))
+                v.describe_radio(on)
+                v.describe_label("$name $detail")
+                v.row("m", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut v => if on { bloodclip.kit.icon(mut v, "i", .Check, 18.0, p.accent) } }
+                bloodclip.kit.clip(mut v, "n", name, w * 0.6, .Body, p.text, p)
+                v.space()
+                bloodclip.kit.clip(mut v, "d", detail, w * 0.28, .Small, p.muted, p)
+            }
+        }
+    }
+}
+
+/// A row that opens its options underneath.
+fn picker(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, menu: str, title: str, current: str, k: Text, chosen: str, items: Vec<(str, str, str)>, w: f32) {
+    let open = s.menu == menu
+    v.col("pick-$menu", ui.Box {}) { mut v =>
+        let h = ui.clamp01(bloodclip.kit.ease(mut v, "h", if open || v.is_hovered(v.scope_id().child("head").child("box")) { 1.0 } else { 0.0 }, bloodclip.timing.hover(), p))
+        v.row("head", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+            bloodclip.kit.text(mut v, "t", title, .Strong, p.text, p)
+            v.space()
+            let st = v.style(ui.Style { focus_for: v.scope_id().child("box"), radius: 6.0, bg: .Some(ui.Color.mix_srgb(p.control, p.hover, h)), pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 }, border_w: if p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline) })
+            v.row("box", ui.Box { w: .Hug, h: .Fixed { pt: bloodclip.kit.tall(34.0, p) }, align: .Center, gap: 8.0, style: st }) { mut v =>
+                v.on_click(.Pick(.Menu, menu.clone()))
+                v.describe_label("$title, $current")
+                v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+                bloodclip.kit.clip(mut v, "c", current, w * 0.5, .Body, p.text, p)
+                bloodclip.kit.icon(mut v, "i", .Down, 16.0, p.muted)
+            }
+        }
+        if open {
+            let drop = v.style(ui.Style { fade_enter: !p.calm, enter_dy: if p.calm { 0.0 } else { -4.0 }, transition: .Curve(bloodclip.timing.drop().enter), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } })
+            v.col("open", ui.Box { style: drop }) { mut v => options_list(mut v, p, k, chosen, items, w) }
+        }
+    }
+}
+
+fn advanced_switch(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, page: Page) {
+    v.row("more", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        bloodclip.kit.button(mut v, "a", if s.set.advanced { "Hide advanced options" } else { "Show advanced options" }, .None, .Plain, p, .Flip(.Advanced))
+        bloodclip.kit.button(mut v, "r", "Reset this page", .None, .Ghost, p, .ResetPage(page))
+    }
+}
+
+// ---------------------------------------------------------------- recording
+
+fn recording(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let w = room(v, p, FORM)
+    let (ow, oh) = bloodclip.settings.output_size(s.set.height, s.src_w, s.src_h)
+    let kbps = bloodclip.settings.target_kbps(s.set, ow, oh)
+    let hw = s.encoders.is_empty() || (s.set.encoder != "software" && bloodclip.settings.has_encoder(s.encoders, s.set.codec, true))
+    let live = bloodclip.engine.Live { src_w: s.src_w, src_h: s.src_h, status: s.live.status, enc_fps10: s.live.enc_fps10, buf_ms: s.live.buf_ms, fps: s.live.fps, sys_ram_mb: s.live.sys_ram_mb }
+    form(mut v, p, "Recording", "") { mut v =>
+        let warn = bloodclip.settings.warnings(s.set, live, s.encoders)
+        if warn.len() > 0 {
+            v.col("warn", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..warn.len() { v.row_ix(i, ui.Box { gap: 10.0 }) { mut v => bloodclip.kit.icon(mut v, "i", .Alert, 20.0, p.warn); bloodclip.kit.para(mut v, "t", warn[i], .Body, p.text, p) } }
+            }
+        }
+        bloodclip.kit.group(mut v, "src", "Source", p) { mut v =>
+            bloodclip.kit.rule(mut v, "r", p)
+            picker(mut v, s, p, "source", "Record from", source_name(s), .Source, chosen_source(s), source_items(s), w)
+            switch(mut v, p, "cur", "Show the mouse cursor", "", s.set.cursor, .Cursor)
+        }
+        bloodclip.kit.group(mut v, "vid", "Video", p) { mut v =>
+            stacked(mut v, p, "len", "Clip length", bloodclip.settings.length_label(s.set.seconds)) { mut v => lengths(mut v, s, p, w) }
+            if s.set.advanced { number(mut v, s, p, "len2", "Exact length", "15 seconds to 10 minutes.", s.set.seconds, "s", .Seconds) }
+            stacked(mut v, p, "res", "Resolution", "$ow x $oh") { mut v => heights(mut v, s, p, w) }
+            stacked(mut v, p, "fps", "Frame rate", "${s.set.fps} FPS") { mut v => rates(mut v, s, p, w) }
+            if s.set.advanced { number(mut v, s, p, "fps2", "Exact frame rate", "30 to 120.", s.set.fps, "FPS", .Fps) }
+            stacked(mut v, p, "q", "Quality", "About ${bloodclip.settings.size_label(bloodclip.settings.bytes_for(kbps, s.set.seconds))} per clip") { mut v => qualities(mut v, s, p, w) }
+            if s.set.quality == "custom" { number(mut v, s, p, "mb", "Bitrate", "Higher keeps more detail and makes bigger files.", s.set.custom_mbps, "Mbps", .Mbps) }
+        }
+        if s.set.advanced {
+            bloodclip.kit.group(mut v, "enc", "Encoding", p) { mut v =>
+                let any = s.encoders.is_empty()
+                stacked(mut v, p, "cd", "Codec", "") { mut v =>
+                    bloodclip.kit.segments(mut v, "o", "Codec", w, [("H.264", s.set.codec == "h264", true, .Pick(.Codec, "h264")), ("HEVC", s.set.codec == "hevc", any || bloodclip.settings.has_encoder(s.encoders, "hevc", true), .Pick(.Codec, "hevc")), ("AV1", s.set.codec == "av1", any || bloodclip.settings.has_encoder(s.encoders, "av1", true), .Pick(.Codec, "av1"))], p)
+                    bloodclip.kit.para(mut v, "d", "H.264 plays everywhere. HEVC and AV1 make smaller files on graphics cards that support them.", .Small, p.muted, p)
+                }
+                let kinds: Vec<str> = []
+                for e in s.encoders { if e.hardware && !kinds.contains(e.kind) { kinds.push(e.kind.clone()) } }
+                stacked(mut v, p, "en", "Encoder", encoder_name(s)) { mut v =>
+                    let items: Vec<(str, bool, bool, Msg)> = []
+                    for o in ENCODERS { items.push((o.1.clone(), s.set.encoder == o.0, any || o.0 == "auto" || o.0 == "software" || kinds.contains(o.0), .Pick(.Encoder, o.0.clone()))) }
+                    bloodclip.kit.segments(mut v, "o", "Encoder", w, items, p)
+                    bloodclip.kit.para(mut v, "d", "Automatic uses your graphics card and falls back to the CPU.", .Small, p.muted, p)
+                }
+                bloodclip.kit.setting(mut v, "est", "Expected load", "Needs about ${bloodclip.settings.size_label(bloodclip.settings.bytes_for(kbps, s.set.seconds + 2))} of memory for the replay.", p) { mut v => bloodclip.kit.text(mut v, "t", bloodclip.settings.impact(s.set, ow, oh, hw), .Strong, p.text, p) }
+            }
+        }
+        advanced_switch(mut v, s, p, .Recording)
+    }
+}
+
+priv const ENCODERS: [(str, str); 5] = [("auto", "Automatic"), ("nvenc", "NVIDIA"), ("amf", "AMD"), ("qsv", "Intel"), ("software", "CPU")]
+
+/// Title and current value on one line, the control across the full width below.
+fn stacked(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, key: str, title: str, value: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        bloodclip.kit.rule(mut v, "r", p)
+        v.col("b", ui.Box { gap: 10.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+            v.row("h", ui.Box {}) { mut v => bloodclip.kit.text(mut v, "t", title, .Strong, p.text, p); v.space(); bloodclip.kit.text(mut v, "v", value, .Number, p.muted, p) }
+            body(mut v)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- audio and voice
+
+fn mic_name(s: State) -> str {
+    for m in s.mics { if m.id == s.set.mic_dev { return m.name.clone() } }
+    if s.mics.is_empty() { "No microphone found" } else { "Windows default" }
+}
+
+fn audio(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let is_window = s.set.source.starts_with("window:")
+    form(mut v, p, "Audio", "") { mut v =>
+        bloodclip.kit.group(mut v, "g", "Game audio", p) { mut v =>
+            switch(mut v, p, "on", "Record game audio", if s.set.sys_audio && s.live.sys_ok == 0 && s.set.recording { "No audio output is available right now." } else { "Everything you hear, except BloodClip's own sounds." }, s.set.sys_audio, .SysAudio)
+            number(mut v, s, p, "vol", "Volume in clips", "", s.set.sys_vol, "%", .SysVol)
+            if is_window { switch(mut v, p, "app", "Only the recorded app", "Leaves out Discord, music and notifications.", s.set.app_audio, .AppAudio) }
+        }
+        bloodclip.kit.group(mut v, "m", "Microphone", p) { mut v =>
+            switch(mut v, p, "on", "Record your microphone", "", s.set.mic, .Mic)
+            let items: Vec<(str, str, str)> = [("", "Windows default", "")]
+            for m in s.mics { items.push((m.id.clone(), m.name.clone(), "")) }
+            bloodclip.kit.rule(mut v, "r", p)
+            picker(mut v, s, p, "mic", "Input device", mic_name(s), .MicDev, s.set.mic_dev, items, room(v, p, FORM))
+            number(mut v, s, p, "vol", "Volume in clips", "", s.set.mic_vol, "%", .MicVol)
+            let pct = s.live.mic_level / 10
+            bloodclip.kit.setting(mut v, "lvl", "Input level", if !s.set.mic { "Turn the microphone on to see its level." } else if s.live.mic_ok < 0 { "The microphone could not be opened. Check that Windows lets desktop apps use it." } else { "Speak to check that this is the right microphone." }, p) { mut v =>
+                bloodclip.kit.meter(mut v, "m", "Input level $pct percent", bloodclip.kit.ease(mut v, "lvl", s.live.mic_level.to_f32() / 1000.0, bloodclip.timing.slider(), p), 220.0, p.success, p)
+            }
+        }
+        v.row("rs", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "r", "Reset this page", .None, .Ghost, p, .ResetPage(.Audio)) }
+    }
+}
+
+fn voice(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let state = match s.live.voice_state { 1 => "Listening", 2 => "Windows has no offline speech recognizer installed. Add English speech in Windows language settings.", 3 => "No microphone is available to listen with.", 4 => "The speech recognizer could not start. BloodClip keeps trying.", _ => "Off" }
+    form(mut v, p, "Voice clipping", "Say a phrase to save a clip. Your voice is recognized on this PC and never stored or sent. This works on its own, even when your microphone is not recorded.") { mut v =>
+        bloodclip.kit.group(mut v, "v", "", p) { mut v =>
+            switch(mut v, p, "on", "Save clips by voice", if s.set.voice { state } else { "" }, s.set.voice, .Voice)
+            stacked(mut v, p, "ph", "Phrases", "") { mut v =>
+                for i in 0..s.set.phrases.len() {
+                    v.row_ix(i, ui.Box { align: .Center }) { mut v =>
+                        bloodclip.kit.text(mut v, "t", s.set.phrases[i], .Body, p.text, p)
+                        v.space()
+                        bloodclip.kit.icon_button(mut v, "x", "Remove ${s.set.phrases[i]}", .Close, p.muted, p, .DropPhrase(i))
+                    }
+                }
+                v.row("add", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    field(mut v, "f", "New phrase", s.phrase, 240.0, p, .Some(.AddPhrase)) { move t => .Pick(.Phrase, move t) }
+                    bloodclip.kit.button(mut v, "b", "Add phrase", .None, .Plain, p, .AddPhrase)
+                }
+            }
+            bloodclip.kit.setting(mut v, "test", "Try it", if !s.voice_note.is_empty() { s.voice_note } else if s.voice_test { "$state. Say a phrase now, no clip will be saved." } else { "Checks recognition without saving a clip." }, p) { mut v =>
+                bloodclip.kit.button(mut v, "b", if s.voice_test { "Stop" } else { "Start test" }, .None, .Plain, p, .VoiceTest)
+            }
+            if s.set.advanced {
+                number(mut v, s, p, "conf", "Required confidence", "Raise this if clips save when you did not ask.", s.set.voice_conf, "%", .Conf)
+                number(mut v, s, p, "sens", "Sensitivity", "Higher hears quieter or faster speech.", s.set.voice_sens, "%", .Sens)
+                number(mut v, s, p, "cool", "Ignore repeats for", "", s.set.voice_cooldown, "s", .Cool)
+            }
+        }
+        advanced_switch(mut v, s, p, .Voice)
+    }
+}
+
+// ---------------------------------------------------------------- hotkeys
+
+fn bind_box(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, i: u64) {
+    let key = bloodclip.settings.hotkeys(s.set)[i]
+    let busy = s.binding == .Some(i)
+    let st = v.style(ui.Style { focus_for: v.scope_id().child("bind"), radius: 6.0, border_w: if busy { 2.0 } else { 1.0 }, border: .Some(if busy { p.accent } else { p.outline }), bg: .Some(p.control), hover_bg: .Some(p.hover) })
+    v.row("bind", ui.Box { w: .Fixed { pt: 200.0 * std.num.max(p.k, 1.0) }, h: .Fixed { pt: bloodclip.kit.tall(34.0, p) }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.BindKey(i))
+        v.describe_label("${HOTKEY_NAMES[i]} hotkey, ${bloodclip.settings.hotkey_label(key)}. Press to change")
+        bloodclip.kit.text(mut v, "t", if busy { "Press keys, Esc to cancel" } else { bloodclip.settings.hotkey_label(key) }, .Strong, if key == 0 && !busy { p.muted } else { p.text }, p)
+    }
+}
+
+fn hotkeys(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    form(mut v, p, "Hotkeys", "These work in any game, also while BloodClip is in the tray. While BloodClip runs, a key you pick here does nothing in other apps.") { mut v =>
+        bloodclip.kit.group(mut v, "k", "", p) { mut v =>
+            for i in 0..5u64 {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    let taken = (s.live.hk_err >> (i.to_u32() + 1) & 1) == 1 && s.binding.is_none()
+                    bloodclip.kit.setting(mut v, "row", HOTKEY_NAMES[i], if taken { "Another app is using this key. Pick a different one." } else { "" }, p) { mut v =>
+                        v.row("c", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                            if taken { bloodclip.kit.icon(mut v, "a", .Alert, 18.0, p.warn) }
+                            bind_box(mut v, s, p, i)
+                            bloodclip.kit.icon_button(mut v, "x", "Clear hotkey", .Close, p.muted, p, .ClearKey(i))
+                        }
+                    }
+                }
+            }
+        }
+        if !s.bind_note.is_empty() { v.row("note", ui.Box { gap: 10.0 }) { mut v => v.describe_live_polite(); bloodclip.kit.icon(mut v, "i", .Alert, 20.0, p.warn); bloodclip.kit.para(mut v, "t", s.bind_note, .Body, p.text, p) } }
+        v.row("rs", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "r", "Reset hotkeys", .None, .Ghost, p, .ResetKeys) }
+    }
+}
+
+// ---------------------------------------------------------------- overlay and sounds
+
+fn alerts(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    form(mut v, p, "Overlay & sounds", "The overlay appears in the top right corner. Clicks go through it, it never takes focus from your game, and it is left out of your clips.") { mut v =>
+        bloodclip.kit.group(mut v, "o", "Overlay", p) { mut v =>
+            switch(mut v, p, "on", "Show the overlay", "Some exclusive full screen games hide it. The sound still plays.", s.set.notify, .Notify)
+            if s.set.notify {
+                number(mut v, s, p, "ms", "Stays for", "", s.set.ovl_ms, "s", .OvlMs)
+                number(mut v, s, p, "sz", "Size", "", s.set.ovl_size, "%", .OvlSize)
+                number(mut v, s, p, "op", "Background opacity", if s.set.solid { "Fixed at 100% by Reduce transparency in Accessibility." } else { "" }, if s.set.solid { 100 } else { s.set.ovl_opacity }, "%", .OvlOpacity)
+                switch(mut v, p, "dur", "Show the clip's length", "", s.set.ovl_dur, .OvlDur)
+                switch(mut v, p, "an", "Animate", "", s.set.ovl_anim, .OvlAnim)
+                let items: Vec<(str, str, str)> = [("capture", "Same display as the recording", ""), ("primary", "Primary display", "")]
+                let now: str = "Same display as the recording"
+                for x in s.sources { if !x.window { items.push((x.id.clone(), "Always ${x.name}", x.detail.clone())) } }
+                for it in items { if it.0 == s.set.ovl_display { now = it.1.clone() } }
+                bloodclip.kit.rule(mut v, "r", p)
+                picker(mut v, s, p, "display", "Display", now, .OvlDisplay, s.set.ovl_display, items, room(v, p, FORM))
+                bloodclip.kit.setting(mut v, "try", "Preview", "", p) { mut v => bloodclip.kit.button(mut v, "b", "Show test notification", .None, .Plain, p, .TestOverlay) }
+            }
+        }
+        bloodclip.kit.group(mut v, "s", "Sounds", p) { mut v =>
+            switch(mut v, p, "on", "Play sounds", "Not recorded into your clips.", s.set.notify_sound, .NotifySound)
+            if s.set.notify_sound {
+                number(mut v, s, p, "vol", "Volume", "", s.set.snd_vol, "%", .SndVol)
+                sound_row(mut v, p, "saved", "Clip saved", s.set.snd_saved, s.set.snd_file_saved, .SndSaved)
+                sound_row(mut v, p, "failed", "Clip failed", s.set.snd_failed, s.set.snd_file_failed, .SndFailed)
+                sound_row(mut v, p, "started", "Recording started", s.set.snd_started, s.set.snd_file_started, .SndStarted)
+                sound_row(mut v, p, "paused", "Recording paused", s.set.snd_paused, s.set.snd_file_paused, .SndPaused)
+                sound_row(mut v, p, "mic", "Microphone switched", s.set.snd_mic, s.set.snd_file_mic, .SndMic)
+            }
+        }
+        v.row("rs", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "r", "Reset this page", .None, .Ghost, p, .ResetPage(.Alerts)) }
+    }
+}
+
+fn sound_row(mut v: ui.View<Msg>, p: bloodclip.theme.Pal, ev: str, title: str, on: bool, file: str, f: Flag) {
+    let parts = file.split("\\")
+    bloodclip.kit.setting(mut v, ev, title, if file.is_empty() { "" } else { parts[parts.len() - 1].clone() }, p) { mut v =>
+        v.row("c", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            bloodclip.kit.icon_button(mut v, "p", "Play $title sound", .Play, p.text, p, .PlaySound(ev.clone()))
+            if !file.is_empty() { bloodclip.kit.icon_button(mut v, "d", "Use the default $title sound", .Undo, p.muted, p, .ClearSound(ev.clone())) }
+            bloodclip.kit.button(mut v, "f", "Choose file", .None, .Ghost, p, .PickSound(ev.clone()))
+            v.describe_label("Choose a file for $title")
+            v.spacer("s", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            bloodclip.kit.toggle(mut v, "t", "$title sound", on, p, .Flip(f))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- storage
+
+fn storage(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let w = room(v, p, FORM)
+    form(mut v, p, "Storage", "") { mut v =>
+        bloodclip.kit.group(mut v, "loc", "Clip folder", p) { mut v =>
+            bloodclip.kit.setting(mut v, "dir", s.set.dir, "", p) { mut v =>
+                v.row("b", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                    bloodclip.kit.button(mut v, "o", "Open", .None, .Plain, p, .OpenFolder)
+                    bloodclip.kit.button(mut v, "c", "Change", .None, .Plain, p, .PickFolder)
+                }
+            }
+            stacked(mut v, p, "use", if s.clips.len() == 1 { "1 clip uses ${bloodclip.settings.size_label(library_bytes(s))}" } else { "${s.clips.len()} clips use ${bloodclip.settings.size_label(library_bytes(s))}" }, "${bloodclip.settings.size_label(s.live.free_mb * 1048576)} free of ${bloodclip.settings.size_label(s.live.total_mb * 1048576)}") { mut v =>
+                let used = 1.0 - s.live.free_mb.to_f32() / std.num.max(s.live.total_mb, 1).to_f32()
+                bloodclip.kit.meter(mut v, "m", "Drive ${(used * 100.0).to_u32()} percent full", used, w, if low_disk(s) { p.warn } else { p.muted }, p)
+                if low_disk(s) { v.row("low", ui.Box { gap: 10.0 }) { mut v => bloodclip.kit.icon(mut v, "i", .Alert, 20.0, p.warn); bloodclip.kit.para(mut v, "t", "Storage is low. Clips will stop saving when the drive is full. Existing clips are safe.", .Body, p.text, p) } }
+            }
+        }
+        bloodclip.kit.group(mut v, "lim", "Limits", p) { mut v =>
+            number(mut v, s, p, "low", "Warn me below", "", s.set.low_disk_gb, "GB", .LowDisk)
+            switch(mut v, p, "q", "Limit the clip folder", "", s.set.quota_on, .QuotaOn)
+            if s.set.quota_on {
+                number(mut v, s, p, "qg", "Limit", if library_bytes(s) > s.set.quota_gb.to_u64() * 1073741824 { "Your clips are over this limit." } else { "" }, s.set.quota_gb, "GB", .Quota)
+                switch(mut v, p, "cl", "Remove old clips when over the limit", "The oldest go to the Recycle Bin first. Favorites are always kept.", s.set.cleanup, .Cleanup)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- appearance and accessibility
+
+priv const ACCENTS: [(u32, str); 7] = [(0xF0445E, "Red"), (0xF27A3D, "Orange"), (0xE9B949, "Yellow"), (0x3FBF85, "Green"), (0x3EA0E8, "Blue"), (0xB48CF2, "Violet"), (0xF07AB4, "Pink")]
+priv const THEMES: [(str, str); 9] = [("system", "Match Windows"), ("midnight", "Midnight"), ("crimson", "Crimson"), ("graphite", "Graphite"), ("arctic", "Arctic Light"), ("ocean", "Ocean"), ("purple", "Amethyst"), ("emerald", "Emerald"), ("contrast", "High contrast")]
+
+fn appearance(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    form(mut v, p, "Appearance", "") { mut v =>
+        let w = room(v, p, FORM)
+        let cols: u64 = if w < 520.0 { 2 } else { 3 }
+        let tw = (w - 12.0 * (cols - 1).to_f32()) / cols.to_f32()
+        bloodclip.kit.group(mut v, "th", "Theme", p) { mut v =>
+            v.col("grid", ui.Box { gap: 12.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let r: u64 = 0
+                while r * cols < 9 {
+                    v.row_ix(r, ui.Box { gap: 12.0 }) { mut v => for i in r * cols..std.num.min(9, (r + 1) * cols) { theme_tile(mut v, s, p, i, tw) } }
+                    r += 1
+                }
+            }
+        }
+        let now = bloodclip.theme.accent_hex(theme_id(s), s.set.accent)
+        bloodclip.kit.group(mut v, "acc", "Accent color", p) { mut v =>
+            bloodclip.kit.rule(mut v, "r", p)
+            v.row("row", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                for i in 0..ACCENTS.len() {
+                    let hex = bloodclip.theme.hex_text(ACCENTS[i].0)
+                    let on = s.set.accent == hex
+                    let st = v.style(ui.Style { focus_for: v.scope_id().child("a$i"), corners: .Circle, border_w: 2.0, border: .Some(if on { p.text } else { ui.Color.clear() }), hover_border: .Some(p.outline), pad: ui.Insets.all(5.0) })
+                    v.stack("a$i", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, style: st }) { mut v =>
+                        v.on_click(.Pick(.Accent, hex.clone()))
+                        v.describe_radio(on)
+                        v.describe_label("Accent ${ACCENTS[i].1}")
+                        let f = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.from_rgb(ACCENTS[i].0, 1.0)) })
+                        v.rect("c", ui.Box { w: .Fill, h: .Fill, style: f })
+                    }
+                }
+                v.space()
+                field(mut v, "hex", "Accent hex code", if s.set.accent.is_empty() { bloodclip.theme.hex_text(now) } else { s.set.accent }, 96.0 * std.num.max(p.k, 1.0), p, .None) { move t => .Pick(.Accent, move t) }
+                bloodclip.kit.button(mut v, "def", "Theme default", .None, .Ghost, p, .Pick(.Accent, ""))
+            }
+            bloodclip.kit.para(mut v, "d", "Very dark or very light picks are adjusted so controls stay visible.", .Small, p.muted, p)
+        }
+    }
+}
+
+/// A theme shown as the app wearing it: its navigation, a line of text and its button.
+fn theme_tile(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, i: u64, w: f32) {
+    let (id, name) = THEMES[i].clone()
+    let on = s.set.theme == id
+    let q = bloodclip.theme.pal(bloodclip.theme.resolve(id, s.live.sys_light, s.live.sys_hc), "", true, p.k)
+    let st = v.style(ui.Style { focus_for: v.scope_id().index(i), radius: 8.0, border_w: 2.0, border: .Some(if on { p.accent } else { p.line }), hover_border: .Some(if on { p.accent } else { p.outline }), bg: .Some(q.bg), clip_children: true })
+    v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 76.0 * std.num.max(p.k, 1.0) }, style: st }) { mut v =>
+        v.on_click(.Pick(.Theme, id.clone()))
+        v.describe_radio(on)
+        v.describe_label("$name theme")
+        let side = v.style(ui.Style { bg: .Some(q.nav) })
+        v.rect("s", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill, style: side })
+        v.col("b", ui.Box { h: .Fill, w: .Fill, justify: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+            v.row("n", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                bloodclip.kit.clip(mut v, "t", name, w - 76.0, .Strong, q.text, p)
+                v.space()
+                if on { bloodclip.kit.icon(mut v, "i", .Check, 16.0, q.text) }
+            }
+            v.row("x", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let a = v.style(ui.Style { radius: 3.0, bg: .Some(q.fill) })
+                v.rect("a", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 12.0 }, style: a })
+                let c = v.style(ui.Style { radius: 3.0, bg: .Some(q.control), border_w: if q.line == q.outline { 1.0 } else { 0.0 }, border: .Some(q.outline) })
+                v.rect("c", ui.Box { w: .Fixed { pt: 50.0 }, h: .Fixed { pt: 12.0 }, style: c })
+            }
+        }
+    }
+}
+
+fn access(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    form(mut v, p, "Accessibility", "") { mut v =>
+        bloodclip.kit.group(mut v, "see", "Seeing", p) { mut v =>
+            number(mut v, s, p, "ts", "Text size", "Text and controls grow together.", s.set.text_size, "%", .TextSize)
+            number(mut v, s, p, "us", "Interface scale", "On top of your Windows display scaling.", s.set.ui_scale, "%", .UiScale)
+            bloodclip.kit.setting(mut v, "hc", "High contrast", if s.live.sys_hc { "Windows is using a contrast theme." } else { "Black background, white edges on every control." }, p) { mut v => bloodclip.kit.toggle(mut v, "t", "High contrast", theme_id(s) == "contrast", p, .Pick(.Theme, if s.set.theme == "contrast" { "system" } else { "contrast" })) }
+            switch(mut v, p, "tr", "Reduce transparency", "Makes the overlay background solid.", s.set.solid, .Solid)
+            switch(mut v, p, "rm", "Reduce motion", if s.live.sys_calm { "Windows animations are off, so BloodClip does not animate either." } else { "Turns off every transition, including the overlay's." }, s.set.reduced_motion || s.live.sys_calm, .Calm)
+        }
+        bloodclip.kit.group(mut v, "hear", "Hearing", p) { mut v =>
+            bloodclip.kit.setting(mut v, "a", "Sounds have a visual match", "Every sound comes with an overlay message, and Home always shows whether recording is on.", p) { mut v => bloodclip.kit.button(mut v, "b", "Overlay & sounds", .None, .Plain, p, .Nav(.Alerts)) }
+        }
+        bloodclip.kit.group(mut v, "move", "Moving", p) { mut v =>
+            bloodclip.kit.setting(mut v, "a", "Hotkeys", "Any key or combination can save a clip.", p) { mut v => bloodclip.kit.button(mut v, "b", "Hotkeys", .None, .Plain, p, .Nav(.Hotkeys)) }
+            bloodclip.kit.setting(mut v, "b", "Voice clipping", "Save hands-free.", p) { mut v => bloodclip.kit.button(mut v, "b", "Voice clipping", .None, .Plain, p, .Nav(.Voice)) }
+        }
+        bloodclip.kit.group(mut v, "keys", "Keyboard", p) { mut v =>
+            let list: Vec<(str, str)> = [("Tab, Shift + Tab", "Move between controls"), ("Enter or Space", "Press a button or switch"), ("Arrow keys, Home, End", "Change a slider, or move between clips"), ("Shift + F10", "Open a clip's actions"), ("Ctrl + 1 to 9", "Go to a page"), ("Esc", "Close a menu, dialog or video")]
+            for i in 0..list.len() { v.col_ix(i, ui.Box {}) { mut v => bloodclip.kit.rule(mut v, "r", p); v.row("w", ui.Box { pad: ui.Insets.xy(0.0, 9.0) }) { mut v => bloodclip.kit.text(mut v, "a", list[i].1, .Body, p.text, p); v.space(); bloodclip.kit.text(mut v, "b", list[i].0, .Number, p.muted, p) } } }
+        }
+        v.row("rs", ui.Box {}) { mut v => bloodclip.kit.button(mut v, "r", "Reset this page", .None, .Ghost, p, .ResetPage(.Access)) }
+    }
+}
+
+fn general(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    form(mut v, p, "General", "") { mut v =>
+        bloodclip.kit.group(mut v, "bg", "", p) { mut v =>
+            switch(mut v, p, "a", "Start with Windows", "Opens in the tray and starts recording when you sign in.", s.set.startup, .Startup)
+            switch(mut v, p, "b", "Keep running when closed", "Closing the window leaves BloodClip in the tray. Quit from the tray menu or below.", s.set.close_to_tray, .CloseTray)
+            switch(mut v, p, "c", "Minimize to the tray", "", s.set.min_to_tray, .MinTray)
+            switch(mut v, p, "d", "Show advanced options", "Adds exact values, codecs and voice tuning to their pages.", s.set.advanced, .Advanced)
+            bloodclip.kit.rule(mut v, "r", p)
+        }
+        v.row("ft", ui.Box { align: .Center }) { mut v =>
+            bloodclip.kit.text(mut v, "v", "BloodClip 1.1.0", .Small, p.muted, p)
+            v.space()
+            bloodclip.kit.button(mut v, "q", "Quit BloodClip", .None, .Plain, p, .Quit)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- overlays inside the window
+
+fn snackbar(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let clear = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("snack", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(20.0), style: clear }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, radius: 8.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.outline.with_alpha(0.7)), pad: ui.Insets.xy(16.0, 11.0), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3, fade_enter: !p.calm, fade_exit: !p.calm, group_opacity: true })
+        v.row("b", ui.Box { w: .Fixed { pt: std.num.min(v.measure_text(s.notice, bloodclip.kit.font(.Body, p)) + 40.0, v.vp().w - 60.0) }, style: st }) { mut v => bloodclip.kit.para(mut v, "t", s.notice, .Body, p.text, p) }
+    }
+}
+
+fn dialog(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
+    let removing = !s.ask_delete.is_empty()
+    let name = if clip_at(s, if removing { s.ask_delete } else { s.rename }) is .Some(c) { title_of(c) } else { "this clip" }
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.62)), fade_enter: !p.calm, fade_exit: !p.calm, transition: .Curve(bloodclip.timing.modal().enter) })
+    v.col("scrim", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, style: scrim }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, radius: 10.0, bg: .Some(p.surface), border_w: 1.0, border: .Some(p.outline.with_alpha(0.6)), pad: ui.Insets.all(24.0) })
+        v.col("box", ui.Box { w: .Fixed { pt: std.num.min(420.0 * std.num.max(p.k, 1.0), v.vp().w - 40.0) }, gap: 12.0, style: st }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Cancel)
+            v.describe_pane_title(if removing { "Delete clip" } else { "Rename clip" })
+            bloodclip.kit.text(mut v, "t", if removing { "Delete this clip?" } else { "Rename clip" }, .Head, p.text, p)
+            v.describe_heading()
+            if removing { bloodclip.kit.para(mut v, "d", "\"$name\" moves to the Recycle Bin. You can restore it from there.", .Body, p.muted, p) }
+            else { field(mut v, "name", "Clip name", s.rename_to, std.num.min(420.0 * std.num.max(p.k, 1.0), v.vp().w - 40.0) - 50.0, p, .Some(.ApplyRename)) { move t => .Pick(.Rename, move t) } }
+            v.row("b", ui.Box { justify: .End, gap: 8.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                bloodclip.kit.button(mut v, "no", if removing { "Keep clip" } else { "Cancel" }, .None, .Plain, p, .Cancel)
+                if removing { bloodclip.kit.button(mut v, "yes", "Delete", .None, .Danger, p, .Confirm) } else { bloodclip.kit.button(mut v, "yes", "Rename", .None, .Primary, p, .ApplyRename) }
+            }
+        }
+    }
+}

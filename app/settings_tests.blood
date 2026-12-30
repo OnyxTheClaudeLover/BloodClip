@@ -1,0 +1,86 @@
+namespace bloodclip.settings_tests
+
+
+fn clip(name: str, size: u64) -> bloodclip.engine.Clip { bloodclip.engine.Clip { path: "C:\\v\\$name.mp4", name: name.clone(), size } }
+
+test "defaults match the product spec" {
+    let s = bloodclip.settings.defaults()
+    assert s.fps == 60 && s.height == 1080 && s.seconds == 60 && s.hk_save == bloodclip.settings.F8
+    assert !s.voice && !s.cleanup && !s.mic
+    assert bloodclip.settings.hotkey_label(s.hk_save) == "F8"
+    assert s.phrases.len() == 3
+}
+
+test "a settings file survives a round trip and bad values are clamped" {
+    let s = bloodclip.settings.defaults()
+    s.fps = 97
+    s.source = "window:game.exe|A \"quoted\" title"
+    s.favorites.push("best")
+    assert bloodclip.settings.parse(std.json.encode(s)) == s
+    let t = bloodclip.settings.parse(r#"{"fps":999,"seconds":1,"height":1000,"voice_conf":0,"unknown":true}"#)
+    assert t.fps == 120 && t.seconds == 15 && t.height == 1080 && t.voice_conf == 10
+    assert bloodclip.settings.parse("not json") == bloodclip.settings.defaults()
+}
+
+test "output keeps aspect ratio and never upscales" {
+    assert bloodclip.settings.output_size(1080, 2560, 1440) == (1920, 1080)
+    assert bloodclip.settings.output_size(2160, 1920, 1080) == (1920, 1080)
+    assert bloodclip.settings.output_size(1080, 3440, 1440) == (2580, 1080)
+    assert bloodclip.settings.output_size(440, 0, 0) == (782, 440)
+}
+
+test "bitrate grows with quality, pixels and frames" {
+    let s = bloodclip.settings.defaults()
+    let base = bloodclip.settings.target_kbps(s, 1920, 1080)
+    assert base > 11000 && base < 14000
+    s.fps = 120
+    let fast = bloodclip.settings.target_kbps(s, 1920, 1080)
+    assert fast > base && fast < base * 2
+    s.codec = "hevc"
+    assert bloodclip.settings.target_kbps(s, 1920, 1080) < fast
+    s.quality = "custom"
+    s.custom_mbps = 42
+    assert bloodclip.settings.target_kbps(s, 1920, 1080) == 42000
+    assert bloodclip.settings.size_label(bloodclip.settings.bytes_for(12000, 60)) == "87 MB"
+}
+
+test "labels read naturally" {
+    assert bloodclip.settings.length_label(15) == "15 seconds" && bloodclip.settings.length_label(60) == "1 minute" && bloodclip.settings.length_label(90) == "1 min 30 s"
+    assert bloodclip.settings.clock(65000) == "1:05" && bloodclip.settings.height_label(2160) == "4K"
+    assert bloodclip.settings.hotkey_label(6 << 8 | 120) == "Ctrl + Shift + F9" && bloodclip.settings.hotkey_label(0) == "Not set"
+}
+
+test "hotkey rules" {
+    let s = bloodclip.settings.defaults()
+    assert bloodclip.settings.hotkey_clash(s, 1, bloodclip.settings.F8) == .Some(0)
+    assert bloodclip.settings.hotkey_clash(s, 0, bloodclip.settings.F8) == .None
+    assert bloodclip.settings.hotkey_needs_modifier(65) && !bloodclip.settings.hotkey_needs_modifier(2 << 8 | 65) && !bloodclip.settings.hotkey_needs_modifier(bloodclip.settings.F8)
+}
+
+test "cleanup removes oldest first and never favorites" {
+    let clips: Vec<bloodclip.engine.Clip> = [clip("new", 50), clip("mid", 50), clip("fav", 50), clip("old", 50)]
+    assert bloodclip.settings.cleanup_plan(clips, ["fav"], 100) == ["C:\\v\\old.mp4", "C:\\v\\mid.mp4"]
+    assert bloodclip.settings.cleanup_plan(clips, ["fav"], 1000).is_empty()
+    assert bloodclip.settings.cleanup_plan(clips, [], 0).len() == 3
+}
+
+test "clip names are made safe" {
+    assert bloodclip.settings.safe_name("  ace: 5/5? ") == .Some("ace 55")
+    assert bloodclip.settings.safe_name("...") == .None && bloodclip.settings.safe_name("") == .None
+}
+
+test "warnings flag missing codecs, stretch and memory" {
+    let s = bloodclip.settings.defaults()
+    let live = bloodclip.engine.Live { src_w: 1920, src_h: 1080, sys_ram_mb: 16000 }
+    let enc: Vec<bloodclip.engine.Encoder> = [bloodclip.engine.Encoder { name: "x", codec: "h264", kind: "amf", hardware: true }]
+    assert bloodclip.settings.warnings(s, live, enc).is_empty()
+    s.codec = "av1"
+    assert bloodclip.settings.warnings(s, live, enc)[0].contains("AV1")
+    s.codec = "h264"
+    s.height = 2160
+    assert bloodclip.settings.warnings(s, live, enc)[0].contains("1080p")
+    s.quality = "custom"
+    s.custom_mbps = 150
+    s.seconds = 600
+    assert bloodclip.settings.warnings(s, live, enc)[0].contains("memory")
+}

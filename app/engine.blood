@@ -1,0 +1,114 @@
+/// Typed wrappers over the native engine's text protocol.
+namespace bloodclip.engine
+
+pub extern service Cap {
+    fn init(data_dir: [u8], flags: u32) -> i32 = "bc_init"
+    fn start() = "bc_start"
+    fn shutdown() = "bc_shutdown"
+    fn cmd(line: [u8]) -> i32 = "bc_cmd"
+    fn query(name: [u8], mut out: [u8]) -> u64 = "bc_query"
+    fn thumb(path: [u8], mut out: [u8]) -> u64 = "bc_thumb"
+    fn frame(mut out: [u8]) -> u64 = "bc_frame"
+    fn fatal(text: [u8]) = "bc_fatal"
+}
+
+/// Live engine status. Every field has a default so older or newer engines still decode.
+@derive(std.Json, std.Eq)
+pub struct Live {
+    pub status: u32 = 0
+    pub message: str = ""
+    pub source: str = ""
+    pub encoder: str = ""
+    pub src_w: u32 = 0
+    pub src_h: u32 = 0
+    pub out_w: u32 = 0
+    pub out_h: u32 = 0
+    pub fps: u32 = 0
+    pub cap_fps10: u32 = 0
+    pub enc_fps10: u32 = 0
+    pub dropped: u32 = 0
+    pub enc_lat_us: i64 = 0
+    pub save_ms: i64 = -1
+    pub saving: u32 = 0
+    pub kbps: u32 = 0
+    pub buf_ms: u64 = 0
+    pub buf_kb: u64 = 0
+    pub cpu10: i64 = 0
+    pub gpu10: i64 = -1
+    pub ram_mb: u64 = 0
+    pub sys_ram_mb: u64 = 0
+    pub sys_level: u32 = 0
+    pub mic_level: u32 = 0
+    pub sys_ok: i64 = 0
+    pub mic_ok: i64 = 0
+    pub voice_state: u32 = 0
+    pub voice_heard: str = ""
+    pub voice_conf: u32 = 0
+    pub hk_err: u32 = 0
+    pub free_mb: u64 = 0
+    pub total_mb: u64 = 0
+    pub visible: bool = true
+    pub list_rev: u32 = 0
+    pub sys_light: bool = false
+    pub sys_hc: bool = false
+    pub sys_calm: bool = false
+    pub ovl_ms: i64 = -1
+    pub ovl_excluded: bool = false
+}
+
+@derive(std.Json, std.Eq)
+pub struct Clip {
+    pub path: str
+    pub name: str
+    pub size: u64 = 0
+    pub time: u64 = 0
+    pub date: str = ""
+    pub dur_ms: u64 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub fps: u32 = 0
+    pub codec: str = ""
+    pub ok: bool = true
+}
+
+@derive(std.Json)
+pub struct ClipList { pub rev: u64 = 0, pub clips: Vec<Clip> = [] }
+
+@derive(std.Json, std.Eq)
+pub struct Source { pub id: str, pub name: str, pub detail: str = "", pub window: bool = false }
+
+@derive(std.Json, std.Eq)
+pub struct Mic { pub id: str, pub name: str }
+
+@derive(std.Json, std.Eq)
+pub struct Encoder { pub name: str, pub codec: str, pub kind: str, pub hardware: bool }
+
+@derive(std.Json, std.Eq)
+pub struct Player {
+    pub state: u32 = 0
+    pub playing: bool = false
+    pub pos_ms: u64 = 0
+    pub dur_ms: u64 = 0
+    pub error: str = ""
+}
+
+pub fn cmd(line: str) -> bool needs { Cap } { Cap.cmd(line) == 1 }
+
+pub fn query(name: str) -> str needs { Cap } {
+    let size: u64 = 65536
+    loop {
+        let buf = Vec.filled<u8>(size, 0)
+        let n = Cap.query(name, mut buf)
+        if n <= size { return std.text.from_utf8_slice(buf[0..n]) catch { _ => "" } }
+        size = n + 4096
+    }
+}
+
+/// Decodes JSON from the engine, falling back when it is malformed.
+pub fn read<T: std.Json>(name: str, move fallback: T) -> T needs { Cap } {
+    let text = query(name)
+    match try std.json.decode<T>(text) {
+        .Ok(v) => v
+        .Err(_) => fallback
+    }
+}

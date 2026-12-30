@@ -1,0 +1,631 @@
+/// Application state, messages and every state transition.
+namespace bloodclip
+
+@derive(Copy, Eq) pub enum Page { Home, Clips, Recording, Audio, Voice, Hotkeys, Alerts, Storage, Appearance, Access, General }
+@derive(Copy, Eq) pub enum Num { Fps, Height, Seconds, Mbps, SysVol, MicVol, Sens, Conf, Cool, Quota, LowDisk, Volume, Seek, TextSize, UiScale, OvlMs, OvlSize, OvlOpacity, SndVol }
+@derive(Copy, Eq) pub enum Flag { Recording, SysAudio, AppAudio, Mic, Cursor, Voice, VoiceSound, QuotaOn, Cleanup, Calm, Notify, NotifySound, CloseTray, MinTray, Startup, ListView, FavOnly, Advanced, Solid, OvlAnim, OvlDur, SndSaved, SndFailed, SndStarted, SndPaused, SndMic, Diag }
+@derive(Copy, Eq) pub enum Text { Quality, Codec, Encoder, Source, MicDev, Theme, Accent, Sort, Menu, Search, Phrase, Rename, OvlDisplay }
+
+@derive(Eq) pub enum Msg {
+    Tick
+    Frame
+    Nav(Page)
+    Slide(Num, f32)
+    Flip(Flag)
+    Pick(Text, str)
+    Save
+    PickFolder
+    OpenFolder
+    Rescan
+    Lists
+    BindKey(u64)
+    ClearKey(u64)
+    ResetKeys
+    VoiceTest
+    AddPhrase
+    DropPhrase(u64)
+    AskDelete(str)
+    Confirm
+    Cancel
+    Play(str)
+    ClosePlayer
+    PlayPause
+    Skip(i64)
+    Fullscreen
+    Fav(str)
+    Reveal(str)
+    OpenFile(str)
+    StartRename(str)
+    ApplyRename
+    Quit
+    /// Keyboard focus: `true` moves backwards. `TabAgain` continues after the page scrolled.
+    Tab(bool)
+    TabAgain(bool)
+    FocusOn(ui.Id)
+    Wheel(f32, bool)
+    ScrollTo(f32)
+    PageBy(f32)
+    Type(Num, str)
+    ApplyNumber
+    Options(str)
+    ClipMenu(str)
+    PlaySound(str)
+    PickSound(str)
+    ClearSound(str)
+    TestOverlay
+    ResetPage(Page)
+    Begin
+}
+
+pub const THUMB_W: u64 = 384
+pub const THUMB_H: u64 = 216
+
+pub struct State {
+    pub host: u64 = 0
+    pub file: str = ""
+    pub set: bloodclip.settings.Settings
+    pub live: bloodclip.engine.Live
+    pub page: Page = .Home
+    pub clips: Vec<bloodclip.engine.Clip> = []
+    pub rev: u64 = 0
+    pub sources: Vec<bloodclip.engine.Source> = []
+    pub mics: Vec<bloodclip.engine.Mic> = []
+    pub encoders: Vec<bloodclip.engine.Encoder> = []
+    pub list_rev: u32 = 0
+    pub thumbs: Map<str, u32> = Map.new()
+    pub thumb_order: Vec<str> = []
+    pub search: str = ""
+    pub sort: str = "newest"
+    pub fav_only: bool = false
+    pub menu: str = ""
+    pub binding: Option<u64> = .None
+    pub bind_note: str = ""
+    pub voice_test: bool = false
+    pub voice_note: str = ""
+    pub phrase: str = ""
+    pub ask_delete: str = ""
+    pub rename: str = ""
+    pub rename_to: str = ""
+    pub notice: str = ""
+    pub notice_ticks: u32 = 0
+    pub player: bloodclip.engine.Player
+    pub playing: str = ""
+    pub frame_a: u32 = 0
+    pub frame_b: u32 = 0
+    pub frame_w: u32 = 0
+    pub frame_h: u32 = 0
+    pub frame_n: u32 = 0
+    pub full: bool = false
+    pub pixels: Vec<u8> = []
+    pub logo: u32 = 0
+    pub settle: u32 = 0
+    pub last_line: str = ""
+    pub last_status: u32 = 0
+    pub ticks: u64 = 0
+    pub src_w: u32 = 0
+    pub src_h: u32 = 0
+    /// Page scroll offset, viewport height and furthest offset, copied from the scene before each draw.
+    pub scroll_y: f32 = 0.0
+    pub scroll_h: f32 = 0.0
+    pub scroll_most: f32 = 0.0
+    /// Which row of quick choices is open on Home.
+    pub options: str = ""
+    pub clip_menu: str = ""
+    pub diag: bool = false
+    pub num_of: Option<Num> = .None
+    pub num_text: str = ""
+    pub num_ticks: u32 = 0
+    pub theme_n: u32 = 0
+    pub theme_from: Option<bloodclip.theme.Pal> = .None
+    pub look: str = ""
+    pub flash: u32 = 0
+    /// Text for screen readers, spoken by the event loop and then cleared.
+    pub say: str = ""
+}
+
+/// Allowed values of every number in the app. Sliders, value boxes and typed input all use it.
+pub fn range_of(n: Num) -> bloodclip.kit.Range {
+    let (lo, hi, step): (f32, f32, f32) = match n {
+        .Fps => (30.0, 120.0, 1.0), .Height => (0.0, 7.0, 1.0), .Seconds => (15.0, 600.0, 5.0), .Mbps => (1.0, 150.0, 1.0), .SysVol => (0.0, 200.0, 1.0), .MicVol => (0.0, 200.0, 1.0)
+        .Sens => (0.0, 100.0, 1.0), .Conf => (10.0, 95.0, 1.0), .Cool => (1.0, 60.0, 1.0), .Quota => (1.0, 500.0, 1.0), .LowDisk => (1.0, 100.0, 1.0), .TextSize => (90.0, 150.0, 5.0), .UiScale => (80.0, 150.0, 10.0)
+        .OvlMs => (1000.0, 8000.0, 500.0), .OvlSize => (80.0, 150.0, 5.0), .OvlOpacity => (40.0, 100.0, 1.0), _ => (0.0, 100.0, 1.0)
+    }
+    bloodclip.kit.Range { lo, hi, step }
+}
+
+pub fn theme_id(s: State) -> str { bloodclip.theme.resolve(s.set.theme, s.live.sys_light, s.live.sys_hc) }
+pub fn is_calm(s: State) -> bool { s.set.reduced_motion || s.live.sys_calm }
+pub fn pal_of(s: State) -> bloodclip.theme.Pal { bloodclip.theme.pal(theme_id(s), s.set.accent, is_calm(s), s.set.text_size.to_f32() / 100.0) }
+
+/// Scroll pane of the current page. The library and the player are separate panes, so the library keeps its place.
+pub fn pane_id(s: State) -> ui.Id { ui.key("window").child("root").child(page_key(s)).child("scroll") }
+pub fn page_key(s: State) -> str {
+    match s.page { .Home => "p0", .Clips => if s.playing.is_empty() { "p1" } else { "p1-play" }, .Recording => "p2", .Audio => "p3", .Voice => "p4", .Hotkeys => "p5", .Alerts => "p6", .Storage => "p7", .Appearance => "p8", .Access => "p9", .General => "p10" }
+}
+fn dialog_id(name: str) -> ui.Id { ui.key("window").child("scrim").child("box").child(name) }
+
+/// Clips after search, favourites filter and sorting.
+pub fn visible_clips(s: State) -> Vec<bloodclip.engine.Clip> {
+    let q = std.text.ascii_lower_str(s.search.trim())
+    let out: Vec<bloodclip.engine.Clip> = []
+    for c in s.clips {
+        if s.fav_only && !s.set.favorites.contains(c.name) { continue }
+        if !q.is_empty() && !std.text.ascii_lower_str(c.name).contains(q) { continue }
+        out.push(c.clone())
+    }
+    match s.sort {
+        "oldest" => std.sort.sort_by_key(mut out) { c => c.time }
+        "longest" => std.sort.sort_by_key(mut out) { c => std.u64.MAX - c.dur_ms }
+        "largest" => std.sort.sort_by_key(mut out) { c => std.u64.MAX - c.size }
+        "name" => std.sort.sort_by_key(mut out) { c => std.text.ascii_lower_str(c.name) }
+        _ => {}
+    }
+    out
+}
+
+pub fn clip_at(s: State, path: str) -> Option<bloodclip.engine.Clip> {
+    for c in s.clips { if c.path == path { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn library_bytes(s: State) -> u64 {
+    let t: u64 = 0
+    for c in s.clips { t += c.size }
+    t
+}
+
+fn note(mut s: State, text: str) { s.notice = text.clone(); s.notice_ticks = std.num.max(20, (text.len() / 3).to_u32()); s.say = text.clone() }
+
+fn save_file(s: State) needs { bloodclip.engine.Cap, std.sys.Fs } {
+    if s.file.is_empty() { return }
+    // Written beside the old file and swapped in, so a crash cannot leave half a file.
+    let tmp = "${s.file}.new"
+    try {
+        std.sys.write_text(tmp, std.json.format_pretty(std.json.encode(s.set))?)?
+        if !bloodclip.engine.cmd("swap\t$tmp\t${s.file}") { let _ = bloodclip.engine.cmd("log\tsettings swap failed"); let _ = bloodclip.engine.cmd("toast\tfail\tSettings not saved") }
+    } catch { _ => {
+        let _ = bloodclip.engine.cmd("log\tsettings could not be saved")
+        let _ = bloodclip.engine.cmd("toast\tfail\tSettings not saved")
+    } }
+}
+
+/// Persists settings and hands the engine whatever changed.
+fn commit(mut s: State) needs { bloodclip.engine.Cap, std.sys.Fs } {
+    s.settle = 0
+    let live = bloodclip.engine.Live { src_w: s.src_w, src_h: s.src_h }
+    let accent = bloodclip.theme.hex_text(bloodclip.theme.accent_hex(theme_id(s), s.set.accent))
+    let line = bloodclip.settings.engine_line(s.set, live, accent)
+    if line != s.last_line { let _ = bloodclip.engine.cmd(line); s.last_line = line }
+    save_file(s)
+}
+
+/// Window chrome follows the theme.
+pub fn apply_caption(s: State) needs { bloodclip.engine.Cap } {
+    let p = bloodclip.theme.preset(theme_id(s))
+    let _ = bloodclip.engine.cmd("caption\t${bloodclip.theme.hex_text(p.hex[1])}\t${bloodclip.theme.hex_text(p.hex[8])}\t${if p.light { "1" } else { "0" }}")
+}
+
+fn set_text(mut s: State, k: Text, v: str) needs { bloodclip.engine.Cap, std.sys.Fs } {
+    match k {
+        .Menu => { s.menu = if s.menu == v { "" } else { v.clone() }; if v == "source" || v == "mic" { let _ = bloodclip.engine.cmd("lists") }; return }
+        .Search => { s.search = v.clone(); return }
+        .Sort => { s.sort = v.clone(); s.menu = ""; return }
+        .OvlDisplay => { s.set.ovl_display = v.clone(); s.menu = "" }
+        .Phrase => { s.phrase = v.clone(); return }
+        .Rename => { s.rename_to = v.clone(); return }
+        .Quality => s.set.quality = v.clone()
+        .Codec => s.set.codec = v.clone()
+        .Encoder => s.set.encoder = v.clone()
+        .Source => { s.set.source = v.clone(); s.menu = "" }
+        .MicDev => { s.set.mic_dev = v.clone(); s.menu = "" }
+        .Theme => { fade_theme(mut s); s.set.theme = v.clone(); s.set.accent = ""; s.look = theme_id(s); apply_caption(s) }
+        .Accent => { if bloodclip.theme.parse_hex(v) is .Some(_) { fade_theme(mut s) }; s.set.accent = v.clone() }
+    }
+    commit(mut s)
+}
+
+fn fade_theme(mut s: State) { s.theme_from = .Some(pal_of(s)); s.theme_n += 1 }
+
+fn flip(mut s: State, f: Flag) needs { bloodclip.engine.Cap, std.sys.Fs } {
+    match f {
+        .Recording => s.set.recording = !s.set.recording
+        .SysAudio => s.set.sys_audio = !s.set.sys_audio
+        .AppAudio => s.set.app_audio = !s.set.app_audio
+        .Mic => { s.set.mic = !s.set.mic; let _ = bloodclip.engine.cmd("sound\tmic") }
+        .Cursor => s.set.cursor = !s.set.cursor
+        .Voice => s.set.voice = !s.set.voice
+        .VoiceSound => s.set.voice_sound = !s.set.voice_sound
+        .QuotaOn => s.set.quota_on = !s.set.quota_on
+        .Cleanup => s.set.cleanup = !s.set.cleanup
+        .Calm => s.set.reduced_motion = !s.set.reduced_motion
+        .Notify => s.set.notify = !s.set.notify
+        .NotifySound => s.set.notify_sound = !s.set.notify_sound
+        .CloseTray => s.set.close_to_tray = !s.set.close_to_tray
+        .MinTray => s.set.min_to_tray = !s.set.min_to_tray
+        .Startup => { s.set.startup = !s.set.startup; let _ = bloodclip.engine.cmd("startup\t${if s.set.startup { "1" } else { "0" }}") }
+        .ListView => s.set.list_view = !s.set.list_view
+        .FavOnly => { s.fav_only = !s.fav_only; return }
+        .Diag => { s.diag = !s.diag; return }
+        .Advanced => s.set.advanced = !s.set.advanced
+        .Solid => s.set.solid = !s.set.solid
+        .OvlAnim => s.set.ovl_anim = !s.set.ovl_anim
+        .OvlDur => s.set.ovl_dur = !s.set.ovl_dur
+        .SndSaved => s.set.snd_saved = !s.set.snd_saved
+        .SndFailed => s.set.snd_failed = !s.set.snd_failed
+        .SndStarted => s.set.snd_started = !s.set.snd_started
+        .SndPaused => s.set.snd_paused = !s.set.snd_paused
+        .SndMic => s.set.snd_mic = !s.set.snd_mic
+    }
+    commit(mut s)
+}
+
+fn slide(mut s: State, n: Num, v: f32) needs { bloodclip.engine.Cap } {
+    let u = std.num.max(std.f32.round(v), 0.0).to_u32()
+    match n {
+        .Fps => s.set.fps = u
+        .Height => s.set.height = bloodclip.settings.HEIGHTS[std.num.min(u.to_u64(), 7)]
+        .Seconds => s.set.seconds = u
+        .Mbps => s.set.custom_mbps = u
+        .SysVol => s.set.sys_vol = u
+        .MicVol => s.set.mic_vol = u
+        .Sens => s.set.voice_sens = u
+        .Conf => s.set.voice_conf = u
+        .Cool => s.set.voice_cooldown = u
+        .Quota => s.set.quota_gb = u
+        .LowDisk => s.set.low_disk_gb = u
+        .TextSize => s.set.text_size = u
+        .UiScale => s.set.ui_scale = u
+        .OvlMs => s.set.ovl_ms = u
+        .OvlSize => s.set.ovl_size = u
+        .OvlOpacity => s.set.ovl_opacity = u
+        .SndVol => s.set.snd_vol = u
+        .Volume => { s.set.volume = u; let _ = bloodclip.engine.cmd("player\tvol\t$u") }
+        .Seek => { let _ = bloodclip.engine.cmd("player\tseek\t$u"); s.player.pos_ms = u.to_u64(); return }
+    }
+    s.num_of = .None
+    s.settle = 3 // applied once the slider rests, so dragging does not restart the encoder
+}
+
+fn bind(mut s: State, slot: u64, k: u32) {
+    match slot {
+        0 => s.set.hk_save = k
+        1 => s.set.hk_pause = k
+        2 => s.set.hk_mic = k
+        3 => s.set.hk_show = k
+        _ => s.set.hk_voice = k
+    }
+}
+
+fn refresh_live(mut s: State) needs { bloodclip.engine.Cap } {
+    s.live = bloodclip.engine.read<bloodclip.engine.Live>("state", s.live.clone())
+    if s.live.status == 2 && s.last_status != 2 && s.live.src_w > 0 { s.src_w = s.live.src_w; s.src_h = s.live.src_h }
+    if s.live.status == 2 && s.live.src_w > 0 { s.last_status = 2 } else if s.live.status != 2 { s.last_status = s.live.status }
+}
+
+fn refresh_lists(mut s: State) needs { bloodclip.engine.Cap } {
+    s.list_rev = s.live.list_rev
+    s.sources = bloodclip.engine.read<Vec<bloodclip.engine.Source>>("sources", [])
+    s.mics = bloodclip.engine.read<Vec<bloodclip.engine.Mic>>("mics", [])
+    s.encoders = bloodclip.engine.read<Vec<bloodclip.engine.Encoder>>("encoders", [])
+}
+
+fn refresh_clips(mut s: State) needs { bloodclip.engine.Cap } {
+    let l = bloodclip.engine.read<bloodclip.engine.ClipList>("clips", bloodclip.engine.ClipList {})
+    if l.rev == s.rev { return }
+    s.rev = l.rev
+    s.clips = l.clips.clone()
+    if s.set.cleanup && s.set.quota_on {
+        let doomed = bloodclip.settings.cleanup_plan(s.clips, s.set.favorites, s.set.quota_gb.to_u64() * 1073741824)
+        for p in doomed { if p != s.playing { let _ = bloodclip.engine.cmd("delete\t$p") } }
+        if doomed.len() > 0 { note(mut s, "Moved ${doomed.len()} old clips to the Recycle Bin to stay under ${s.set.quota_gb} GB.") }
+    }
+}
+
+/// Uploads a few finished thumbnails per tick and evicts the least recent ones.
+fn refresh_thumbs(mut s: State) needs { bloodclip.engine.Cap, ui.WindowHost } {
+    let want: Vec<str> = []
+    if s.page == .Home { for i in 0..std.num.min(s.clips.len(), 6) { want.push(s.clips[i].path.clone()) } }
+    if s.page == .Clips && s.playing.is_empty() {
+        let v = visible_clips(s)
+        let (from, to) = wanted(s)
+        for i in from..std.num.min(v.len(), to) { want.push(v[i].path.clone()) }
+    }
+    let done: u32 = 0
+    for p in want {
+        if s.thumbs.contains(p) { continue }
+        let px = Vec.filled<u8>(THUMB_W * THUMB_H * 4, 0)
+        let r = bloodclip.engine.Cap.thumb(p, mut px)
+        if r == 0 { continue }
+        let id: u32 = if r == 1 { 0 } else { ui.WindowHost.image(s.host, 0, px, r >> 32, r & 0xFFFFFFFF).to_u32() }
+        s.thumbs.insert(p.clone(), id)
+        s.thumb_order.push(p.clone())
+        done += 1
+        if done == 4 { break }
+    }
+    while s.thumb_order.len() > 160 {
+        let old = s.thumb_order[0].clone()
+        s.thumb_order = s.thumb_order.slice(1, s.thumb_order.len())
+        if s.thumbs.remove(old) is .Some(id) { if id != 0 { let _ = ui.WindowHost.release_image(s.host, id.to_u64()) } }
+    }
+}
+
+fn close_player(mut s: State, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, ui.WindowHost } {
+    if s.playing.is_empty() { return }
+    let _ = bloodclip.engine.cmd("player\tclose")
+    if s.full { s.full = false; c.fullscreen() }
+    for id in [s.frame_a, s.frame_b] { if id != 0 { let _ = ui.WindowHost.release_image(s.host, id.to_u64()) } }
+    s.frame_a = 0
+    s.frame_b = 0
+    s.frame_w = 0
+    s.playing = ""
+    s.pixels = []
+    s.player = bloodclip.engine.Player {}
+}
+
+fn handle_event(mut s: State, line: str, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, std.sys.Fs, ui.WindowHost } {
+    let p = line.split("\t")
+    match p[0] {
+        "saved" => {
+            s.flash = 2
+            let long = if p.len() > 2 { p[2].clone() } else { "" }
+            s.say = "Clip saved, $long" // the overlay and the new thumbnail already show it
+        }
+        "save_failed" => note(mut s, "Clip failed. ${if p.len() > 1 { p[1].clone() } else { "" }}")
+        "sound" => if p.len() > 2 {
+            if p[2].is_empty() { note(mut s, "That file has no sound BloodClip can play. Try a WAV or MP3.") }
+            else { set_sound(mut s, p[1], p[2]); commit(mut s); let _ = bloodclip.engine.cmd("sound\t${p[1]}\tpreview") }
+        }
+        "folder" => if p.len() > 1 { change_folder(mut s, p[1]) }
+        "voice" => if p.len() > 3 { s.voice_note = "Heard \"${p[1]}\" at ${p[2]}%${if p[3] == "1" { "" } else { ", below your threshold" }}" }
+        "action" => if p.len() > 1 {
+            match p[1] {
+                "toggle_pause" => flip(mut s, .Recording)
+                "toggle_mic" => { flip(mut s, .Mic); let _ = bloodclip.engine.cmd("toast\tinfo\tMicrophone ${if s.set.mic { "on" } else { "off" }}") }
+                "toggle_voice" => { flip(mut s, .Voice); let _ = bloodclip.engine.cmd("toast\tinfo\tVoice clipping ${if s.set.voice { "on" } else { "off" }}") }
+                "settings" => s.page = .General
+                "quit" => c.send(.Quit)
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn set_sound(mut s: State, ev: str, file: str) {
+    match ev {
+        "saved" => s.set.snd_file_saved = file.clone()
+        "failed" => s.set.snd_file_failed = file.clone()
+        "started" => s.set.snd_file_started = file.clone()
+        "paused" => s.set.snd_file_paused = file.clone()
+        "mic" => s.set.snd_file_mic = file.clone()
+        _ => {}
+    }
+}
+
+fn change_folder(mut s: State, dir: str) needs { bloodclip.engine.Cap, std.sys.Fs } {
+    if !bloodclip.engine.cmd("writable\t$dir") { note(mut s, "BloodClip cannot write to that folder. Your clips still go to ${s.set.dir}."); return }
+    s.set.dir = dir.clone()
+    commit(mut s)
+    note(mut s, "New clips go to $dir.")
+}
+
+fn tick(mut s: State, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, std.sys.Fs, ui.WindowHost } {
+    s.ticks += 1
+    if s.flash > 0 { s.flash -= 1 }
+    if s.num_of is .Some(_) { s.num_ticks -= 1; if s.num_ticks == 0 { apply_number(mut s) } }
+    refresh_live(mut s)
+    if theme_id(s) != s.look { s.look = theme_id(s); apply_caption(s); commit(mut s) }
+    for line in bloodclip.engine.query("events").lines() { if !line.is_empty() { handle_event(mut s, line, mut c) } }
+    if s.settle > 0 { s.settle -= 1; if s.settle == 0 { commit(mut s) } }
+    else if s.ticks % 5 == 0 { // the source size is known now: refine the bitrate once
+        let before = s.last_line.clone()
+        let live = bloodclip.engine.Live { src_w: s.src_w, src_h: s.src_h }
+        let line = bloodclip.settings.engine_line(s.set, live, bloodclip.theme.hex_text(bloodclip.theme.accent_hex(theme_id(s), s.set.accent)))
+        if line != before { let _ = bloodclip.engine.cmd(line); s.last_line = line }
+    }
+    if s.notice_ticks > 0 { s.notice_ticks -= 1; if s.notice_ticks == 0 { s.notice = "" } }
+    if s.live.list_rev != s.list_rev { refresh_lists(mut s) }
+    refresh_clips(mut s)
+    if s.binding is .Some(slot) {
+        let k = bloodclip.engine.query("key")
+        if k == "cancel" { s.binding = .None; s.bind_note = "" }
+        else if !k.is_empty() {
+            let v = (std.num.parse_u64(k) catch { _ => 0 }).to_u32()
+            s.binding = .None
+            if bloodclip.settings.hotkey_clash(s.set, slot, v) is .Some(other) { s.bind_note = "${bloodclip.settings.hotkey_label(v)} is already used for ${HOTKEY_NAMES[other]}." }
+            else if bloodclip.settings.hotkey_needs_modifier(v) { s.bind_note = "${bloodclip.settings.hotkey_label(v)} is needed for typing. Add Ctrl, Shift or Alt." }
+            else { s.bind_note = ""; bind(mut s, slot, v); commit(mut s) }
+        }
+    }
+    if s.live.visible { refresh_thumbs(mut s) }
+    let preview = s.live.visible && s.page == .Audio && s.set.mic
+    let hearing = s.live.visible && s.page == .Voice
+    if s.ticks % 5 == 1 {
+        let _ = bloodclip.engine.cmd("mic_preview\t${if preview { "1" } else { "0" }}")
+        if s.live.visible {
+            let w = bloodclip.engine.query("placement")
+            if !w.is_empty() && w != s.set.window && !s.full { s.set.window = w; save_file(s) }
+        }
+    }
+    if !hearing && s.voice_test { s.voice_test = false; let _ = bloodclip.engine.cmd("voice_test\t0") }
+    if !s.live.visible && s.player.playing { let _ = bloodclip.engine.cmd("player\tpause") }
+    c.after(std.time.millis(if s.live.visible { 200 } else { 300 }), .Tick)
+}
+
+fn apply_number(mut s: State) needs { bloodclip.engine.Cap } {
+    let Option.Some(n) = s.num_of else { return }
+    s.num_of = .None
+    if bloodclip.settings.parse_number(s.num_text) is .Some(v) {
+        let r = range_of(n)
+        let x = if n == .OvlMs { v.to_f32() * 1000.0 } else { v.to_f32() }
+        slide(mut s, n, if n == .Seconds || n == .OvlMs { std.num.clamp(x, r.lo, r.hi) } else { bloodclip.kit.snap(r, x) })
+    }
+}
+
+/// Puts one page's settings back to their defaults. Never touches clips, the folder, favorites or hotkeys on other pages.
+fn reset_page(mut s: State, p: Page) needs { bloodclip.engine.Cap, std.sys.Fs } {
+    let d = bloodclip.settings.defaults()
+    match p {
+        .Recording => { s.set.fps = d.fps; s.set.height = d.height; s.set.seconds = d.seconds; s.set.quality = d.quality; s.set.custom_mbps = d.custom_mbps; s.set.codec = d.codec; s.set.encoder = d.encoder; s.set.cursor = d.cursor }
+        .Audio => { s.set.sys_audio = d.sys_audio; s.set.sys_vol = d.sys_vol; s.set.app_audio = d.app_audio; s.set.mic = d.mic; s.set.mic_vol = d.mic_vol; s.set.mic_dev = d.mic_dev }
+        .Voice => { s.set.voice = d.voice; s.set.phrases = d.phrases.clone(); s.set.voice_sens = d.voice_sens; s.set.voice_conf = d.voice_conf; s.set.voice_cooldown = d.voice_cooldown }
+        .Alerts => {
+            s.set.notify = d.notify; s.set.ovl_ms = d.ovl_ms; s.set.ovl_size = d.ovl_size; s.set.ovl_opacity = d.ovl_opacity; s.set.ovl_anim = d.ovl_anim; s.set.ovl_dur = d.ovl_dur; s.set.ovl_display = d.ovl_display
+            s.set.notify_sound = d.notify_sound; s.set.snd_vol = d.snd_vol; s.set.snd_saved = true; s.set.snd_failed = true; s.set.snd_started = true; s.set.snd_paused = true; s.set.snd_mic = true
+            for ev in ["saved", "failed", "started", "paused", "mic"] { set_sound(mut s, ev, "") }
+        }
+        .Access => { s.set.text_size = d.text_size; s.set.ui_scale = d.ui_scale; s.set.solid = d.solid; s.set.reduced_motion = d.reduced_motion }
+        _ => return
+    }
+    commit(mut s)
+    note(mut s, "Back to defaults.")
+}
+
+fn frame(mut s: State, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, ui.WindowHost } {
+    if s.playing.is_empty() { return }
+    s.frame_n += 1
+    if s.frame_n % 4 == 0 || s.player.state < 2 { s.player = bloodclip.engine.read<bloodclip.engine.Player>("player", s.player.clone()) }
+    if s.live.visible {
+        let r = bloodclip.engine.Cap.frame(mut s.pixels)
+        if r > 1 {
+            // Two images alternate so the renderer always sees a new one.
+            let w = r >> 32
+            let h = r & 0xFFFFFFFF
+            let id = ui.WindowHost.image(s.host, s.frame_b.to_u64(), s.pixels[0..w * h * 4], w, h).to_u32()
+            s.frame_b = s.frame_a
+            s.frame_a = id
+            s.frame_w = w.to_u32()
+            s.frame_h = h.to_u32()
+        }
+    }
+    c.after(std.time.millis(if s.player.playing { 8 } else { 40 }), .Frame)
+}
+
+fn play(mut s: State, path: str, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, ui.WindowHost } {
+    let was = s.playing.clone()
+    close_player(mut s, mut c)
+    s.page = .Clips
+    s.playing = path.clone()
+    s.pixels = Vec.filled<u8>(1920 * 1080 * 4, 0)
+    let _ = bloodclip.engine.cmd("player\tmaxh\t1080")
+    let _ = bloodclip.engine.cmd("player\tvol\t${s.set.volume}")
+    let _ = bloodclip.engine.cmd("player\topen\t$path")
+    if was.is_empty() { c.after(std.time.millis(8), .Frame) }
+}
+
+pub const HOTKEY_NAMES: [str; 5] = ["Save clip", "Pause or resume recording", "Toggle microphone", "Show or hide BloodClip", "Toggle voice activation"]
+
+pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, std.sys.Fs, ui.WindowHost } {
+    match move m {
+        .Tick => tick(mut s, mut c)
+        .Frame => frame(mut s, mut c)
+        .Nav(p) => {
+            close_player(mut s, mut c)
+            s.page = p
+            s.menu = ""
+            s.rename = ""
+            s.binding = .None
+            s.bind_note = ""
+            s.clip_menu = ""
+            s.options = ""
+            if p == .Recording || p == .Audio || p == .Home || p == .Alerts { let _ = bloodclip.engine.cmd("lists") }
+            if p == .Clips || p == .Storage { let _ = bloodclip.engine.cmd("scan") }
+        }
+        .Slide(n, v) => slide(mut s, n, v)
+        .Flip(f) => flip(mut s, f)
+        .Pick(k, v) => set_text(mut s, k, v)
+        .Save => { let _ = bloodclip.engine.cmd("save") }
+        .Tab(_) | .TabAgain(_) | .Wheel(_, _) | .ScrollTo(_) | .PageBy(_) => {} // handled by the event loop, which owns the scene
+        .FocusOn(id) => c.focus(id)
+        .PickFolder => { let _ = bloodclip.engine.cmd("pick_folder") }
+        .OpenFolder => { if !bloodclip.engine.cmd("open\t${s.set.dir}") { note(mut s, "That folder could not be opened.") } }
+        .Rescan => { let _ = bloodclip.engine.cmd("scan"); note(mut s, "Library refreshed.") }
+        .Lists => { let _ = bloodclip.engine.cmd("lists") }
+        .BindKey(i) => { s.binding = .Some(i); s.bind_note = ""; let _ = bloodclip.engine.query("key"); let _ = bloodclip.engine.cmd("capture_key") }
+        .ClearKey(i) => { bind(mut s, i, 0); s.bind_note = ""; commit(mut s) }
+        .ResetKeys => {
+            let d = bloodclip.settings.defaults()
+            let k = bloodclip.settings.hotkeys(d)
+            for i in 0..5u64 { bind(mut s, i, k[i]) }
+            s.bind_note = ""
+            commit(mut s)
+        }
+        .VoiceTest => { s.voice_test = !s.voice_test; s.voice_note = ""; let _ = bloodclip.engine.cmd("voice_test\t${if s.voice_test { "1" } else { "0" }}") }
+        .AddPhrase => {
+            let t = std.text.ascii_lower_str(s.phrase.trim()).replace("|", " ").replace("\t", " ")
+            if t.len() < 3 { note(mut s, "Use a phrase of at least a few letters.") }
+            else if s.set.phrases.contains(t) { note(mut s, "That phrase is already in the list.") }
+            else if s.set.phrases.len() >= 12 { note(mut s, "Twelve phrases is the limit.") }
+            else { s.set.phrases.push(t); s.phrase = ""; commit(mut s) }
+        }
+        .DropPhrase(i) => {
+            if s.set.phrases.len() <= 1 { note(mut s, "Keep at least one phrase.") }
+            else {
+                let keep: Vec<str> = []
+                for k in 0..s.set.phrases.len() { if k != i { keep.push(s.set.phrases[k].clone()) } }
+                s.set.phrases = keep
+                commit(mut s)
+            }
+        }
+        .AskDelete(p) => { s.ask_delete = p; s.clip_menu = ""; c.focus(dialog_id("b").child("no")) }
+        .Confirm => {
+            let p = s.ask_delete.clone()
+            s.ask_delete = ""
+            if s.playing == p { close_player(mut s, mut c) }
+            note(mut s, if bloodclip.engine.cmd("delete\t$p") { "Clip moved to the Recycle Bin." } else { "That clip could not be deleted. It may be open elsewhere or already gone." })
+        }
+        .Cancel => { s.ask_delete = ""; s.rename = ""; s.menu = ""; s.clip_menu = "" }
+        .Play(p) => { s.clip_menu = ""; play(mut s, p, mut c) }
+        .ClosePlayer => close_player(mut s, mut c)
+        .PlayPause => { let _ = bloodclip.engine.cmd("player\ttoggle") }
+        .Skip(d) => {
+            let to = std.num.clamp(s.player.pos_ms.to_i64() + d, 0, s.player.dur_ms.to_i64())
+            s.player.pos_ms = to.to_u64()
+            let _ = bloodclip.engine.cmd("player\tseek\t$to")
+        }
+        .Fullscreen => { s.full = !s.full; c.fullscreen() }
+        .Fav(name) => {
+            s.clip_menu = ""
+            if s.set.favorites.contains(name) {
+                let keep: Vec<str> = []
+                for f in s.set.favorites { if f != name { keep.push(f.clone()) } }
+                s.set.favorites = keep
+            } else { s.set.favorites.push(name) }
+            save_file(s)
+        }
+        .Reveal(p) => { s.clip_menu = ""; if !bloodclip.engine.cmd("reveal\t$p") { note(mut s, "That file has moved or been deleted."); let _ = bloodclip.engine.cmd("scan") } }
+        .OpenFile(p) => { let _ = bloodclip.engine.cmd("open\t$p") }
+        .StartRename(p) => { if clip_at(s, p) is .Some(k) { s.rename = p; s.rename_to = k.name.clone(); s.clip_menu = ""; c.focus(dialog_id("name")) } }
+        .ApplyRename => {
+            if clip_at(s, s.rename) is .Some(k) {
+                if bloodclip.settings.safe_name(s.rename_to) is .Some(name) {
+                    let to = "${s.set.dir}\\$name.mp4"
+                    if name == k.name { s.rename = "" }
+                    else {
+                        if s.playing == k.path { close_player(mut s, mut c) }
+                        if bloodclip.engine.cmd("rename\t${k.path}\t$to") {
+                            if s.set.favorites.contains(k.name) {
+                                let keep: Vec<str> = [name.clone()]
+                                for f in s.set.favorites { if f != k.name { keep.push(f.clone()) } }
+                                s.set.favorites = keep
+                                save_file(s)
+                            }
+                            s.rename = ""
+                        } else { note(mut s, "A clip with that name already exists, or the file is in use.") }
+                    }
+                } else { note(mut s, "Type a name using letters, numbers or spaces.") }
+            }
+        }
+        .Type(n, t) => { s.num_of = .Some(n); s.num_text = t; s.num_ticks = 7 }
+        .ApplyNumber => apply_number(mut s)
+        .Options(o) => { s.options = if s.options == o { "" } else { o } }
+        .ClipMenu(p) => { s.clip_menu = if s.clip_menu == p { "" } else { p } }
+        .PlaySound(ev) => { if !bloodclip.engine.cmd("sound\t$ev\tpreview") { note(mut s, "That sound could not be played. Choose another file or go back to the default.") } }
+        .PickSound(ev) => { let _ = bloodclip.engine.cmd("pick_sound\t$ev") }
+        .ClearSound(ev) => { set_sound(mut s, ev, ""); commit(mut s) }
+        .TestOverlay => { commit(mut s); let _ = bloodclip.engine.cmd("toast\ttest\tClip saved${if s.set.ovl_dur { " · ${bloodclip.settings.length_short(s.set.seconds)}" } else { "" }}") }
+        .ResetPage(p) => reset_page(mut s, p)
+        .Begin => { s.set.welcomed = true; s.set.recording = true; commit(mut s) }
+        .Quit => { close_player(mut s, mut c); save_file(s); c.quit() }
+    }
+}

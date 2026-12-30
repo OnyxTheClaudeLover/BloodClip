@@ -1,0 +1,310 @@
+/// Persistent settings plus the pure rules around them: bitrate, estimates, hotkey names, warnings.
+namespace bloodclip.settings
+
+
+pub const HEIGHTS: [u32; 8] = [440, 480, 540, 720, 900, 1080, 1440, 2160]
+pub const FPS_PRESETS: [u32; 7] = [30, 45, 60, 75, 90, 100, 120]
+pub const LENGTHS: [u32; 8] = [15, 30, 45, 60, 120, 180, 300, 600]
+pub const F8: u32 = 119
+
+@derive(std.Json, std.Eq)
+pub struct Settings {
+    pub fps: u32 = 60
+    pub height: u32 = 1080
+    pub seconds: u32 = 60
+    pub quality: str = "high"
+    pub custom_mbps: u32 = 20
+    pub codec: str = "h264"
+    pub encoder: str = "auto"
+    pub source: str = ""
+    pub cursor: bool = true
+    pub recording: bool = true
+    pub sys_audio: bool = true
+    pub sys_vol: u32 = 100
+    pub app_audio: bool = false
+    pub mic: bool = false
+    pub mic_vol: u32 = 100
+    pub mic_dev: str = ""
+    pub hk_save: u32 = 119
+    pub hk_pause: u32 = 1656
+    pub hk_mic: u32 = 1657
+    pub hk_show: u32 = 1658
+    pub hk_voice: u32 = 1659
+    pub voice: bool = false
+    pub phrases: Vec<str> = ["clip that", "save clip", "blood clip"]
+    pub voice_sens: u32 = 60
+    pub voice_conf: u32 = 70
+    pub voice_cooldown: u32 = 5
+    pub voice_sound: bool = true
+    pub dir: str = ""
+    pub quota_on: bool = false
+    pub quota_gb: u32 = 50
+    pub cleanup: bool = false
+    pub low_disk_gb: u32 = 5
+    pub theme: str = "midnight"
+    pub accent: str = ""
+    pub reduced_motion: bool = false
+    pub notify: bool = true
+    pub notify_sound: bool = true
+    pub close_to_tray: bool = true
+    pub min_to_tray: bool = false
+    pub startup: bool = false
+    pub list_view: bool = false
+    pub volume: u32 = 80
+    pub window: str = ""
+    pub favorites: Vec<str> = []
+    pub welcomed: bool = false
+    pub advanced: bool = false
+    pub text_size: u32 = 100
+    pub ui_scale: u32 = 100
+    pub solid: bool = false
+    pub ovl_ms: u32 = 2500
+    pub ovl_size: u32 = 100
+    pub ovl_opacity: u32 = 94
+    pub ovl_anim: bool = true
+    pub ovl_dur: bool = true
+    pub ovl_display: str = "capture"
+    pub snd_vol: u32 = 40
+    pub snd_saved: bool = true
+    pub snd_failed: bool = true
+    pub snd_started: bool = true
+    pub snd_paused: bool = true
+    pub snd_mic: bool = true
+    pub snd_file_saved: str = ""
+    pub snd_file_failed: str = ""
+    pub snd_file_started: str = ""
+    pub snd_file_paused: str = ""
+    pub snd_file_mic: str = ""
+}
+
+pub fn defaults() -> Settings { Settings {} }
+
+/// Whole number typed into a value box: digits only, `None` when there are none.
+pub fn parse_number(text: str) -> Option<u32> {
+    let v: u64 = 0
+    let any = false
+    for ch in text.chars() {
+        let u: u32 = ch
+        if u >= 48 && u <= 57 { v = std.num.min(v * 10 + (u - 48).to_u64(), 1000000); any = true } else if any { break }
+    }
+    if any { .Some(v.to_u32()) } else { .None }
+}
+
+/// Settings from before 1.1 have no `welcomed` field; anyone who already has a file skips the welcome page.
+pub fn upgrade(mut s: Settings, text: str) { if !text.contains("\"welcomed\"") { s.welcomed = true } }
+
+/// Decodes a settings file and forces every value back into its supported range.
+pub fn parse(text: str) -> Settings {
+    let s = match try std.json.decode<Settings>(text) { .Ok(v) => v, .Err(_) => defaults() }
+    s.fps = std.num.clamp(s.fps, 30, 120)
+    s.seconds = std.num.clamp(s.seconds, 15, 600)
+    s.height = HEIGHTS[height_index(s.height)]
+    s.custom_mbps = std.num.clamp(s.custom_mbps, 1, 150)
+    s.sys_vol = std.num.min(s.sys_vol, 200)
+    s.mic_vol = std.num.min(s.mic_vol, 200)
+    s.voice_conf = std.num.clamp(s.voice_conf, 10, 95)
+    s.voice_sens = std.num.min(s.voice_sens, 100)
+    s.voice_cooldown = std.num.clamp(s.voice_cooldown, 1, 60)
+    s.quota_gb = std.num.clamp(s.quota_gb, 1, 2000)
+    s.volume = std.num.min(s.volume, 100)
+    s.text_size = std.num.clamp(s.text_size, 90, 150)
+    s.ui_scale = std.num.clamp(s.ui_scale, 80, 150)
+    s.ovl_ms = std.num.clamp(s.ovl_ms, 1000, 8000)
+    s.ovl_size = std.num.clamp(s.ovl_size, 80, 150)
+    s.ovl_opacity = std.num.clamp(s.ovl_opacity, 40, 100)
+    s.snd_vol = std.num.min(s.snd_vol, 100)
+    s
+}
+
+/// Index of the listed height nearest to `h`.
+pub fn height_index(h: u32) -> u64 {
+    let best: u64 = 0
+    let gap: u32 = std.u32.MAX
+    for i in 0..HEIGHTS.len() {
+        let d = if HEIGHTS[i] > h { HEIGHTS[i] - h } else { h - HEIGHTS[i] }
+        if d < gap { gap = d; best = i }
+    }
+    best
+}
+
+pub fn height_label(h: u32) -> str { if h == 2160 { "4K" } else { "${h}p" } }
+
+pub fn length_label(secs: u32) -> str {
+    let m = secs / 60
+    let r = secs % 60
+    if m == 0 { "${secs} seconds" } else if r == 0 { if m == 1 { "1 minute" } else { "$m minutes" } } else { "$m min $r s" }
+}
+
+pub fn length_short(secs: u32) -> str {
+    if secs < 60 { "${secs}s" } else if secs % 60 == 0 { "${secs / 60}m" } else { "${secs / 60}m ${secs % 60}s" }
+}
+
+pub fn clock(ms: u64) -> str {
+    let t = ms / 1000
+    let s = t % 60
+    if s < 10 { "${t / 60}:0$s" } else { "${t / 60}:$s" }
+}
+
+/// Encoded frame size for a source: never upscaled, aspect kept, even dimensions.
+pub fn output_size(height: u32, src_w: u32, src_h: u32) -> (u32, u32) {
+    let (w, h) = if src_w == 0 || src_h == 0 { (1920u32, 1080u32) } else { (src_w, src_h) }
+    let oh = if src_h == 0 { height } else { std.num.min(height, h) }
+    let ow = (w.to_u64() * oh.to_u64() / h.to_u64()).to_u32()
+    (ow - ow % 2, oh - oh % 2)
+}
+
+/// Target video bitrate in kbit/s. Bits per pixel fall as frame rate rises (neighbouring frames are
+/// more alike) and with more efficient codecs.
+pub fn target_kbps(s: Settings, w: u32, h: u32) -> u32 {
+    if s.quality == "custom" { return s.custom_mbps * 1000 }
+    let bpp: f64 = match s.quality { "saver" => 0.045, "balanced" => 0.07, "ultra" => 0.15, _ => 0.1 }
+    let gain: f64 = match s.codec { "hevc" => 0.7, "av1" => 0.6, _ => 1.0 }
+    let fps = 60.0 * std.f64.pow(s.fps.to_f64() / 60.0, 0.75)
+    let k = w.to_f64() * h.to_f64() * fps * bpp * gain / 1000.0
+    std.num.clamp(k, 800.0, 150000.0).to_u32()
+}
+
+/// Bytes for `secs` of video at `kbps` plus the 160 kbit/s audio track.
+pub fn bytes_for(kbps: u32, secs: u32) -> u64 { (kbps.to_u64() + 160) * 125 * secs.to_u64() }
+
+pub fn size_label(bytes: u64) -> str {
+    let mb = bytes.to_f64() / 1048576.0
+    if mb >= 1024.0 { "${tenths(mb / 1024.0)} GB" } else if mb >= 10.0 { "${std.f64.round(mb).to_u64()} MB" } else { "${tenths(mb)} MB" }
+}
+
+pub fn tenths(x: f64) -> str {
+    let t = std.f64.round(x * 10.0).to_u64()
+    "${t / 10}.${t % 10}"
+}
+
+pub fn has_encoder(list: Vec<bloodclip.engine.Encoder>, codec: str, hardware_only: bool) -> bool {
+    for e in list { if e.codec == codec && (e.hardware || !hardware_only) { return true } }
+    false
+}
+
+/// Expected load, from the pixel rate and whether the GPU does the encoding.
+pub fn impact(s: Settings, w: u32, h: u32, hardware: bool) -> str {
+    let rate = w.to_u64() * h.to_u64() * s.fps.to_u64()
+    if !hardware { return if rate > 60000000 { "High, encoding on the CPU" } else { "Moderate, encoding on the CPU" } }
+    if rate <= 130000000 { "Low" } else if rate <= 260000000 { "Moderate" } else { "High" }
+}
+
+/// Plain-language problems with the current choices, most important first.
+pub fn warnings(s: Settings, live: bloodclip.engine.Live, encoders: Vec<bloodclip.engine.Encoder>) -> Vec<str> {
+    let out: Vec<str> = []
+    let (w, h) = output_size(s.height, live.src_w, live.src_h)
+    let kbps = target_kbps(s, w, h)
+    if encoders.len() > 0 && s.encoder != "software" && !has_encoder(encoders, s.codec, true) {
+        out.push(if s.codec == "h264" { "No hardware encoder was found, so the CPU will encode. Keep to 1080p at 60 FPS or lower." } else { "This PC has no hardware encoder for ${codec_label(s.codec)}. Choose H.264." })
+    }
+    let need_mb = bytes_for(kbps, s.seconds + 2) / 1048576
+    if live.sys_ram_mb > 0 && need_mb * 100 > live.sys_ram_mb * 25 {
+        out.push("This replay needs about ${size_label(need_mb * 1048576)} of memory. A shorter clip or lower quality will free some for your game.")
+    }
+    if live.src_h > 0 && s.height > live.src_h { out.push("The source is ${live.src_h}p, so clips stay at ${live.src_h}p instead of being stretched.") }
+    if live.status == 2 && live.enc_fps10 > 0 && live.buf_ms > 4000 && live.enc_fps10.to_u64() * 100 < live.fps.to_u64() * 10 * 92 {
+        out.push("The encoder is reaching ${live.enc_fps10 / 10} of ${live.fps} FPS. Lower the resolution or frame rate for smooth clips.")
+    }
+    if s.codec == "h264" && w > 4096 { out.push("H.264 is limited to 4096 pixels wide, so this source will be scaled down. HEVC keeps full width.") }
+    out
+}
+
+pub fn codec_label(c: str) -> str { match c { "hevc" => "HEVC", "av1" => "AV1", _ => "H.264" } }
+
+/// Hotkeys are stored as `modifiers << 8 | virtual key` (alt 1, ctrl 2, shift 4, win 8).
+pub fn hotkey_label(k: u32) -> str {
+    if k == 0 { return "Not set" }
+    let m = k >> 8
+    let out: str = ""
+    if (m & 2) != 0 { out.push("Ctrl + ") }
+    if (m & 4) != 0 { out.push("Shift + ") }
+    if (m & 1) != 0 { out.push("Alt + ") }
+    if (m & 8) != 0 { out.push("Win + ") }
+    out.push(vk_label(k & 255))
+    out
+}
+
+fn vk_label(vk: u32) -> str {
+    if vk >= 112 && vk <= 135 { return "F${vk - 111}" }
+    if (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) {
+        let b: Vec<u8> = [vk.to_u8()]
+        return std.text.from_utf8(b) catch { _ => "?" }
+    }
+    if vk >= 96 && vk <= 105 { return "Num ${vk - 96}" }
+    match vk {
+        8 => "Backspace", 9 => "Tab", 13 => "Enter", 19 => "Pause", 32 => "Space", 33 => "Page Up", 34 => "Page Down"
+        35 => "End", 36 => "Home", 37 => "Left", 38 => "Up", 39 => "Right", 40 => "Down", 44 => "Print Screen", 45 => "Insert"
+        46 => "Delete", 106 => "Num *", 107 => "Num +", 109 => "Num -", 110 => "Num .", 111 => "Num /", 145 => "Scroll Lock"
+        4 => "Middle Mouse", 5 => "Mouse 4", 6 => "Mouse 5", 186 => ";", 187 => "=", 188 => ",", 189 => "-", 190 => ".", 191 => "/"
+        192 => "`", 219 => "[", 220 => "\\", 221 => "]", 222 => "'", 27 => "Esc"
+        _ => "Key $vk"
+    }
+}
+
+pub fn hotkeys(s: Settings) -> [u32; 5] { [s.hk_save, s.hk_pause, s.hk_mic, s.hk_show, s.hk_voice] }
+
+/// The slot already using `k`, other than `slot`.
+pub fn hotkey_clash(s: Settings, slot: u64, k: u32) -> Option<u64> {
+    if k == 0 { return .None }
+    let all = hotkeys(s)
+    for i in 0..5u64 { if i != slot && all[i] == k { return .Some(i) } }
+    .None
+}
+
+/// Plain typing keys would be swallowed system-wide, so they need a modifier.
+pub fn hotkey_needs_modifier(k: u32) -> bool {
+    let vk = k & 255
+    (k >> 8 & 11) == 0 && ((vk >= 48 && vk <= 90) || vk == 32 || vk == 13 || vk == 8 || vk == 9 || vk >= 186)
+}
+
+fn flag(b: bool) -> str { if b { "1" } else { "0" } }
+
+/// The engine's view of the settings as one `cfg` command.
+pub fn engine_line(s: Settings, live: bloodclip.engine.Live, accent: str) -> str {
+    let (w, h) = output_size(s.height, live.src_w, live.src_h)
+    let kbps = target_kbps(s, w, h)
+    let hk = hotkeys(s)
+    let parts: Vec<str> = [
+        "cfg", "fps=${s.fps}", "height=${s.height}", "seconds=${s.seconds}", "kbps=$kbps", "codec=${s.codec}", "encoder=${s.encoder}"
+        "source=${s.source}", "cursor=${flag(s.cursor)}", "recording=${flag(s.recording)}", "sys_audio=${flag(s.sys_audio)}", "sys_vol=${s.sys_vol}"
+        "app_audio=${flag(s.app_audio)}", "mic=${flag(s.mic)}", "mic_vol=${s.mic_vol}", "mic_dev=${s.mic_dev}"
+        "hk_save=${hk[0]}", "hk_pause=${hk[1]}", "hk_mic=${hk[2]}", "hk_show=${hk[3]}", "hk_voice=${hk[4]}"
+        "voice=${flag(s.voice)}", "phrases=${std.text.join(s.phrases, "|")}", "voice_sens=${s.voice_sens}", "voice_conf=${s.voice_conf}"
+        "voice_cooldown=${s.voice_cooldown}", "voice_sound=${flag(s.voice_sound)}", "dir=${s.dir}", "low_disk_mb=${s.low_disk_gb * 1024}"
+        "notify=${flag(s.notify)}", "notify_sound=${flag(s.notify_sound)}", "close_to_tray=${flag(s.close_to_tray)}", "min_to_tray=${flag(s.min_to_tray)}"
+        "reduced_motion=${flag(s.reduced_motion)}", "accent=$accent"
+        "ovl_ms=${s.ovl_ms}", "ovl_size=${s.ovl_size}", "ovl_opacity=${if s.solid { 100u32 } else { s.ovl_opacity }}", "ovl_anim=${flag(s.ovl_anim)}", "ovl_dur=${flag(s.ovl_dur)}", "ovl_display=${s.ovl_display}"
+        "snd_vol=${s.snd_vol}", "snd_saved=${flag(s.snd_saved)}", "snd_failed=${flag(s.snd_failed)}", "snd_started=${flag(s.snd_started)}", "snd_paused=${flag(s.snd_paused)}", "snd_mic=${flag(s.snd_mic)}"
+        "snd_file_saved=${s.snd_file_saved}", "snd_file_failed=${s.snd_file_failed}", "snd_file_started=${s.snd_file_started}", "snd_file_paused=${s.snd_file_paused}", "snd_file_mic=${s.snd_file_mic}",
+    ]
+    std.text.join(parts, "\t")
+}
+
+/// Clips to remove so the folder fits `quota` bytes: oldest first, never favorites, never the newest.
+pub fn cleanup_plan(clips: Vec<bloodclip.engine.Clip>, favorites: Vec<str>, quota: u64) -> Vec<str> {
+    let total: u64 = 0
+    for c in clips { total += c.size }
+    let out: Vec<str> = []
+    let i = clips.len()
+    while i > 1 && total > quota {
+        i -= 1
+        let c = clips[i].clone()
+        if favorites.contains(c.name) || !c.ok { continue }
+        total -= c.size
+        out.push(c.path)
+    }
+    out
+}
+
+/// A safe file name from user text, or `None` when nothing usable is left.
+pub fn safe_name(text: str) -> Option<str> {
+    let out: str = ""
+    for ch in text.chars() {
+        let u: u32 = ch
+        if u < 32 || u == 60 || u == 62 || u == 58 || u == 34 || u == 47 || u == 92 || u == 124 || u == 63 || u == 42 { continue }
+        out.push_char(ch)
+    }
+    let t = out.trim()
+    while t.ends_with(".") { t = t[0..t.len() - 1].trim() }
+    if t.is_empty() || t.len() > 160 { .None } else { .Some(t) }
+}
