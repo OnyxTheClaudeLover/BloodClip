@@ -91,7 +91,6 @@ static void stats() {
     auto q = [](FILETIME f) { return (ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime; }; ULONGLONG c = q(k) + q(u), w = now100();
     static int cores = [] { SYSTEM_INFO s; GetSystemInfo(&s); return (int)s.dwNumberOfProcessors; }();
     if (lw && w > lw) G.cpu10 = (int)((c - lc) * 1000 / (w - lw) / cores); lc = c; lw = w;
-    PROCESS_MEMORY_COUNTERS_EX pm{}; pm.cb = sizeof pm; GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm); G.ram_mb = (int)(pm.WorkingSetSize >> 20);
     MEMORYSTATUSEX ms; ms.dwLength = sizeof ms; GlobalMemoryStatusEx(&ms); G.sys_ram_mb = (int)(ms.ullTotalPhys >> 20);
     static PDH_HQUERY pq; static PDH_HCOUNTER pc; static bool tried;
     if (!tried) { tried = true; std::wstring p = L"\\GPU Engine(pid_" + std::to_wstring(GetCurrentProcessId()) + L"_*)\\Utilization Percentage"; if (PdhOpenQueryW(0, 0, &pq) || PdhAddEnglishCounterW(pq, p.c_str(), 0, &pc)) pc = 0; }

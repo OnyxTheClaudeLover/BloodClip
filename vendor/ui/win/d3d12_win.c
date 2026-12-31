@@ -4432,8 +4432,33 @@ static void invalidate_last_frame_for_image(UiGpu *g, uint32_t img) {
     }
 }
 
+// Shows a texture another device in this process shares, without copying its pixels through memory.
+// The owner finishes writing before it hands the texture over and keeps enough of them to not write one on screen.
+static uint32_t bind_shared_image(UiGpu *g, uint32_t image, HANDLE h, DXGI_FORMAT fmt, uint32_t w, uint32_t ht) {
+    if (!check_device_ok(g) || g->device_lost || !g->srv_heap || !g->fence) return 0u;
+    uint32_t slot = image;
+    for (uint32_t i = 0u; i < MAX_IMAGES && slot == 0u; i++) if (!g->images[i].tex) slot = i + 1u;
+    if (slot == 0u || slot > MAX_IMAGES) return 0u;
+    ID3D12Resource *tex = NULL;
+    if (FAILED(ID3D12Device_OpenSharedHandle(g->shared->device, h, &IID_ID3D12Resource, (void **)&tex)) || !tex) return 0u;
+    TexSlot *ts = &g->images[slot - 1u];
+    release_tex_slot(g, ts);
+    uint32_t srv = ts->tex ? 0u : alloc_srv_slot(g);
+    if (srv == 0u) { COM_RELEASE(tex); return 0u; }
+    if (ts->shadow) { g->image_shadow_total -= (uint64_t)ts->shadow_bytes; free(ts->shadow); }
+    *ts = (TexSlot){ .tex = tex, .w = w, .h = ht, .srv_slot = srv };
+    write_tex_srv(g->shared->device, tex, fmt, srv_cpu(g, srv));
+    invalidate_last_frame_for_image(g, slot);
+    return slot;
+}
+
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
     if (!g || !rgba || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) return 0u;
+    if (len == 16uLL && memcmp(rgba, "BCSHARED", 8) == 0) {
+        uint32_t v[2]; // handle (32 significant bits), format
+        memcpy(v, rgba + 8, sizeof(v));
+        return bind_shared_image(g, image, (HANDLE)(uintptr_t)v[0], (DXGI_FORMAT)v[1], w, h);
+    }
     uint64_t need = (uint64_t)w * (uint64_t)h * 4uLL;
     if (len < need) return 0u;
     if (!check_device_ok(g)) return 0u;

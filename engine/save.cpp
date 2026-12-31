@@ -38,7 +38,7 @@ static void run(const Job &j) {
     auto fail = [&](const std::string &brief, const std::string &m) { logf("save failed: %s", m.c_str()); toast("error", "Clip failed \xC2\xB7 " + brief); play_sound("failed"); push_event("save_failed\t" + m); };
     if (v.empty() || end - start < TPS / 2) return fail("Nothing recorded yet", "Nothing has been recorded yet. Try again in a second.");
     std::wstring wd = wide(dir); SHCreateDirectoryExW(0, wd.c_str(), 0);
-    size_t need = 0; for (auto &p : v) need += p.d->size(); for (auto &p : a) need += p.d->size();
+    size_t need = 0; for (auto &p : v) need += p.n; for (auto &p : a) need += p.n;
     ULARGE_INTEGER fr; if (GetDiskFreeSpaceExW(wd.c_str(), &fr, 0, 0) && free_bytes(cfg_copy(), fr.QuadPart) < need + (32u << 20)) return fail("Storage full", "There is not enough free space on the clip drive. Free some space or choose another folder in Storage.");
     SYSTEMTIME st; GetLocalTime(&st);
     std::string base = clean_name(j.game.empty() ? src : j.game) + fmt("_%04d-%02d-%02d_%02d-%02d-%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);

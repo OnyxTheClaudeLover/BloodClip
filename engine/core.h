@@ -76,7 +76,7 @@ struct Shared {
     std::atomic<int> status{ST_OFF}, src_w{0}, src_h{0}, out_w{0}, out_h{0}, fps{0};
     std::atomic<int> cap_fps10{0}, enc_fps10{0}, dropped{0}, enc_lat_us{0}, save_ms{-1}, saving{0}, kbps{0};
     std::atomic<int> mic_level{0}, sys_level{0}, sys_ok{0}, mic_ok{0};
-    std::atomic<int> cpu10{0}, gpu10{-1}, ram_mb{0}, sys_ram_mb{0}, hk_err{0};
+    std::atomic<int> cpu10{0}, gpu10{-1}, ram10{0}, sys_ram_mb{0}, hk_err{0};
     std::atomic<int> voice_state{0}; // 0 off, 1 listening, 2 no recognizer, 3 no microphone, 4 error
     std::atomic<int> voice_conf{0}, voice_test{0}, mic_preview{0};
     std::string voice_heard;
@@ -97,6 +97,11 @@ void preload_sounds();
 void video_thread();
 std::string list_sources_json();
 std::string list_encoders_json();
+// spool.cpp
+Store *spool(uint64_t need); // where the replay is kept, or null when the drive has no room and it stays in memory
+void spool_close();
+uint64_t spool_bytes();
+void memory_thread();
 // audio.cpp
 void audio_thread();
 void mic_thread();

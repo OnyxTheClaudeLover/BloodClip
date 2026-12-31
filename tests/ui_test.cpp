@@ -87,13 +87,36 @@ static W reg(const wchar_t *k, const wchar_t *v) { wchar_t b[1024] = L""; DWORD 
 static const wchar_t *RUN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", *UN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BloodClip";
 static void copy_tree(const W &a, const W &b) { CreateDirectoryW(b.c_str(), 0); WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((a + L"\\*").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) return; do { W n = fd.cFileName; if (n == L"." || n == L".." || n == L"data") continue; if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) copy_tree(a + L"\\" + n, b + L"\\" + n); else CopyFileW((a + L"\\" + n).c_str(), (b + L"\\" + n).c_str(), FALSE); } while (FindNextFileW(h, &fd)); FindClose(h); }
 
+// ---- memory: what Task Manager shows (private working set), next to everything the process has asked for
+struct Mem { double task, priv, ws; }; static int longest;
+static Mem mem() { struct { PROCESS_MEMORY_COUNTERS_EX c; SIZE_T pws; ULONG64 sh; } m{}; m.c.cb = sizeof m; if (!GetProcessMemoryInfo(pi.hProcess, (PROCESS_MEMORY_COUNTERS *)&m, sizeof m)) { m.c.cb = sizeof m.c; GetProcessMemoryInfo(pi.hProcess, (PROCESS_MEMORY_COUNTERS *)&m.c, sizeof m.c); } return {m.pws / 1048576.0, m.c.PrivateUsage / 1048576.0, m.c.WorkingSetSize / 1048576.0}; }
+static void meter(const char *tag, const char *what, int secs, bool list = true) {
+    ULONGLONG c0 = cpu_time(pi.hProcess), w0 = GetTickCount64(); IO_COUNTERS a{}, z{}; GetProcessIoCounters(pi.hProcess, &a); double top = 0, sum = 0, late = 0; int n = 0, over = 0, row = 0; Mem m{}; SYSTEM_INFO si; GetSystemInfo(&si); std::string l; char b[400];
+    for (int i = 0; i < secs * 4; i++) { Sleep(250); m = mem(); top = std::max(top, m.task); if (i >= secs * 2) late = std::max(late, m.task); row = m.task > 20 ? row + 1 : 0; longest = std::max(longest, row); sum += m.task; n++; over += m.task > 20; if (i % 4 == 3) { snprintf(b, sizeof b, " %.1f", m.task); l += b; } }
+    GetProcessIoCounters(pi.hProcess, &z); 
+    snprintf(b, sizeof b, "%s | %-34s task manager: mean %.1f, peak %.1f, peak in 2nd half %.1f MB, over 20 MB in %d of %d looks | private bytes %.1f | total ws %.1f | cpu %.2f%% | wrote %.1f MB", tag, what, sum / n, top, late, over, n, m.priv, m.ws, (double)(cpu_time(pi.hProcess) - c0) / 100.0 / (double)(GetTickCount64() - w0) / si.dwNumberOfProcessors, (z.WriteTransferCount - a.WriteTransferCount) / 1048576.0); info(b); if (list) info("    each second:" + l);
+}
+static void memory(const char *tag, const W &a) {
+    settings(a, ",\"recording\":false"); DeleteFileW((a + L"\\data\\bloodclip.log").c_str()); launch(a + L"\\BloodClip.exe"); back(); meter(tag, "paused, window open", 20); ShowWindow(win, SW_HIDE); meter(tag, "paused, tray", 12); quit();
+    settings(a, ",\"recording\":true"); launch(a + L"\\BloodClip.exe"); back(); meter(tag, "recording 1080p60, window open", 40); size_t c = clips().size();
+    for (int i = 0; i < 3; i++) { chord(); meter(tag, "  saving a 15 s clip", 5); } info("clips saved: " + std::to_string(clips().size() - c));
+    ShowWindow(win, SW_HIDE); meter(tag, "recording 1080p60, tray", 40); for (int i = 0; i < 2; i++) { chord(); meter(tag, "  saving from the tray", 5); } ShowWindow(win, SW_SHOWNOACTIVATE); back(); meter(tag, "window open again", 12);
+    if (press(L"Clips")) { shot("clips-page"); meter(tag, "clips page", 8); shot("clips-page-later"); if (press(L"Play BloodClip test pattern", true, 500)) meter(tag, "playing a clip while recording", 12); else info("play button not found"); shot("playing"); info(has(log_(), "on the graphics card") ? "    frames stayed on the graphics card" : "    frames went through memory"); } info(quit() ? "closed normally" : "did not close normally");
+    settings(a, ",\"recording\":true"); { W p = a + L"\\data\\settings.json"; std::string s = slurp(p); size_t i = s.find("\"seconds\":15"); s.replace(i, 12, "\"seconds\":120"); FILE *f = _wfopen(p.c_str(), L"wb"); fwrite(s.data(), 1, s.size(), f); fclose(f); }
+    launch(a + L"\\BloodClip.exe", L"--tray", false); Sleep(500); meter(tag, "recording 1080p60, 2 minute replay", 130, false); chord(); meter(tag, "  saving a 2 minute clip", 8); quit();
+    std::string l = log_(); for (size_t i = 0; (i = l.find("saved ", i)) != std::string::npos; i++) if (l.find("overlay", i > 9 ? i - 24 : 0) > i) info("    " + l.substr(i, l.find('\n', i) - i)); for (auto &x : clips()) DeleteFileW((dir + L"\\clips\\" + x).c_str());
+}
+
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     wchar_t e[MAX_PATH]; GetModuleFileNameW(0, e, MAX_PATH); dir = e; dir.resize(dir.find_last_of(L'\\')); app = dir + L"\\app"; SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(0, COINIT_MULTITHREADED); CoCreateInstance(__uuidof(CUIAutomation), 0, CLSCTX_ALL, __uuidof(IUIAutomation), (void **)&ua);
     for (const wchar_t *k : {L"\\out", L"\\clips"}) CreateDirectoryW((dir + k).c_str(), 0); rep = _wfopen((dir + L"\\out\\report-ui.txt").c_str(), L"wb"); ULONG_PTR gp; Gdiplus::GdiplusStartupInput gi; Gdiplus::GdiplusStartup(&gp, &gi, 0); { OSVERSIONINFOEXW v{}; v.dwOSVersionInfoSize = sizeof v; ((LONG(WINAPI *)(OSVERSIONINFOEXW *))(void *)GetProcAddress(GetModuleHandleW(L"ntdll"), "RtlGetVersion"))(&v); info("Windows build " + std::to_string(v.dwBuildNumber) + ", display scale " + std::to_string(GetDpiForSystem() * 100 / 96) + "%, administrator: " + (IsUserAnAdmin() ? "yes" : "no")); }
     // A copy the user is running is left alone: test copies use their own mutex, and the parts that would close it are skipped.
     bool other = false; if (HWND h = msgwnd(0)) { DWORD id; GetWindowThreadProcessId(h, &id); wchar_t b[MAX_PATH] = L"?"; DWORD n = MAX_PATH; HANDLE q = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id); if (q) { QueryFullProcessImageNameW(q, 0, b, &n); CloseHandle(q); } other = !wait_for([] { return !msgwnd(0); }, 4000); info(std::string(other ? "a user copy is running and is left alone: " : "waited for the previous test to close: ") + u8(b)); }
-    for (auto &c : clips()) DeleteFileW((dir + L"\\clips\\" + c).c_str()); std::thread pt(pattern_thread); wait_for([] { return hw != nullptr; }, 5000);
-    if (there(dir + L"\\v1\\BloodClip.exe")) perf("1.0", dir + L"\\v1"); perf("1.1", app);
+    for (auto &c : clips()) DeleteFileW((dir + L"\\clips\\" + c).c_str()); busy = wcsstr(wcsrchr(e, L'\\'), L"mem") != 0; std::thread pt(pattern_thread); wait_for([] { return hw != nullptr; }, 5000);
+    if (wcsstr(wcsrchr(e, L'\\'), L"mem")) { // ui_test.exe renamed mem_test.exe: only the memory meter
+        W now = app; if (there(dir + L"\\old\\BloodClip.exe")) { app = dir + L"\\old"; memory("before", app); app = now; longest = 0; } memory("now", app); check(longest < 4, "at_most_20_mb_in_task_manager", "longest time above: " + std::to_string(longest * 250) + " ms");
+        check(!there(app + L"\\data\\replay.tmp"), "replay_file_erased"); info(std::to_string(passed) + " passed, " + std::to_string(failed) + " failed"); info("done"); fclose(rep); ExitProcess(failed); }
+    if (there(dir + L"\\v1\\BloodClip.exe")) perf("before", dir + L"\\v1"); perf("1.2", app);
 
     // ---- first run asks before recording anything
     DeleteFileW((app + L"\\data\\settings.json").c_str()); DeleteFileW((app + L"\\data\\bloodclip.log").c_str()); check(launch(app + L"\\BloodClip.exe"), "first_run_opens"); back(); Sleep(2500); check(!has(log_(), "status 2") && find(L"Start recording"), "first_run_records_nothing_until_started"); shot("01-welcome"); quit();

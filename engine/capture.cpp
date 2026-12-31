@@ -304,6 +304,11 @@ std::string list_encoders_json() {
     return s + "]";
 }
 
+// AMD's encoder keeps about 8 MB each time it is set up, even after it is released, so one that ran fine is used again
+// when capture restarts with the same settings (a game closing and opening, a pause, another source of the same size).
+static struct Spare { std::string key; Com<IMFTransform> t; Com<IMFActivate> act; Com<ID3D11Device> dev; Com<IMFDXGIDeviceManager> mgr;
+    void drop() { if (t) { t->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0); if (auto s = t.as<IMFShutdown>()) s->Shutdown(); } t.reset(); if (act) act->ShutdownObject(); act.reset(); mgr.reset(); dev.reset(); key.clear(); } } spare;
+
 struct Encoder {
     Com<IMFActivate> act; Com<IMFTransform> t; Com<IMFMediaEventGenerator> ev; Com<ICodecAPI> api;
     std::string name; bool hw = false; int codec = 0, need = 0, w = 0, h = 0, fps = 0; Bytes seq;
@@ -340,10 +345,24 @@ struct Encoder {
         Com<IMFMediaType> i; MFCreateMediaType(i.put()); o->CopyAllItems(i);
         i->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12); i->DeleteItem(MF_MT_AVG_BITRATE); i->DeleteItem(MF_MT_MPEG2_PROFILE);
         if (FAILED(hr = t->SetInputType(0, i, 0))) return hr;
+        return begin();
+    }
+    HRESULT begin() {
         read_seq();
         if (hw) ev = t.as<IMFMediaEventGenerator>();
         t->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         return t->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    }
+    HRESULT reuse(int cd, int W, int H, int F) {
+        close(); codec = cd; w = W; h = H; fps = F; hw = true; t = spare.t; act = spare.act; api = t.as<ICodecAPI>(); spare.t.reset(); spare.act.reset();
+        UINT32 l; WCHAR b[64]; if (SUCCEEDED(act->GetString(MFT_FRIENDLY_NAME_Attribute, b, 64, &l))) name = utf8(b);
+        HRESULT hr = begin(); opt32(CODECAPI_AVEncVideoForceKeyFrame, 1); return hr;
+    }
+    // Stops without releasing. False when the encoder is in no state to be used again.
+    bool keep(const std::string &key, ID3D11Device *dev, IMFDXGIDeviceManager *mgr) {
+        if (!t || !hw || lost || !ev || FAILED(t->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)) || FAILED(t->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)) || FAILED(t->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0))) return false;
+        Com<IMFMediaEvent> e; while (ev->GetEvent(MF_EVENT_FLAG_NO_WAIT, e.put()) == S_OK) {} // requests from before the stop
+        spare.key = key; spare.t = t; spare.act = act; spare.dev = dev; spare.mgr = mgr; ev.reset(); api.reset(); t.reset(); act.reset(); return true;
     }
     void read_seq() {
         Com<IMFMediaType> o; UINT32 n = 0;
@@ -370,8 +389,7 @@ struct Encoder {
         Com<IMFMediaBuffer> mb; BYTE *p; DWORD n; LONGLONG pts = 0; UINT32 clean = 0;
         s->GetSampleTime(&pts); s->GetUINT32(MFSampleExtension_CleanPoint, &clean);
         if (FAILED(s->ConvertToContiguousBuffer(mb.put())) || FAILED(mb->Lock(&p, 0, &n))) return S_OK;
-        Packet k; k.d = std::make_shared<Bytes>(p, p + n); k.pts = pts; mb->Unlock();
-        k.key = codec == C_AV1 ? clean != 0 : annexb_key(codec, k.d->data(), n);
+        Packet k = make_packet(p, n, pts, codec == C_AV1 ? clean != 0 : annexb_key(codec, p, n)); mb->Unlock();
         auto it = sent.find(pts);
         if (it != sent.end()) { lat = now100() - it->second; sent.erase(sent.begin(), std::next(it)); }
         if (seq.empty()) read_seq();
@@ -430,6 +448,8 @@ static void session(Config c) {
     int vendor = 0; std::string gpu, err;
     HMONITOR mon = tg.wnd ? MonitorFromWindow(tg.wnd, MONITOR_DEFAULTTOPRIMARY) : tg.mon;
     G.cap_mon = mon; Com<ID3D11Device> dev = make_device(mon, vendor, gpu);
+    LUID luid{}; if (auto x = dev ? dev.as<IDXGIDevice>() : Com<IDXGIDevice>()) { Com<IDXGIAdapter> a; DXGI_ADAPTER_DESC d; if (SUCCEEDED(x->GetAdapter(a.put())) && SUCCEEDED(a->GetDesc(&d))) luid = d.AdapterLuid; }
+    const std::string card = fmt("%lx.%lx/", luid.HighPart, luid.LowPart); if (spare.dev && spare.key.compare(0, card.size(), card) == 0 && spare.dev->GetDeviceRemovedReason() == S_OK) dev = spare.dev;
     if (!dev) { set_message(ST_ERROR, "No Direct3D 11 video device is available."); wait_quit(3000); return; }
     Com<ID3D11DeviceContext> ctx; dev->GetImmediateContext(ctx.put());
     Capturer cap; cap.dev = dev; cap.ctx = ctx;
@@ -447,9 +467,12 @@ static void session(Config c) {
     W = std::max(128, W & ~1); H = std::max(128, H & ~1);
     int kbps = std::max(500, c.i("kbps", 12000));
 
-    UINT tok; Com<IMFDXGIDeviceManager> mgr; MFCreateDXGIDeviceManager(&tok, mgr.put()); mgr->ResetDevice(dev, tok);
+    UINT tok; Com<IMFDXGIDeviceManager> mgr;
     Encoder enc; std::string pref = c.s("encoder", "auto"); HRESULT hr = E_FAIL;
-    if (pref != "software") {
+    const std::string key = card + fmt("%s/%d/%dx%d@%d/%d", pref.c_str(), codec, W, H, fps, kbps);
+    if (spare.t && spare.key == key && dev == spare.dev) { mgr = spare.mgr; hr = enc.reuse(codec, W, H, fps); logf("encoder %s again: 0x%08lx", enc.name.c_str(), hr); }
+    if (FAILED(hr)) { enc.close(); spare.drop(); mgr.reset(); MFCreateDXGIDeviceManager(&tok, mgr.put()); mgr->ResetDevice(dev, tok); }
+    if (FAILED(hr) && pref != "software") {
         auto cs = find_encoders(codec, true);
         // The encoder must live on the adapter that owns the captured display; others cannot open its textures.
         std::stable_sort(cs.begin(), cs.end(), [&](const Cand &a, const Cand &b) { return (a.vendor == vendor) > (b.vendor == vendor); });
@@ -491,7 +514,7 @@ static void session(Config c) {
     {
         std::lock_guard<std::mutex> l(G.mu);
         int64_t keep = (int64_t)c.i("seconds", 60) * TPS;
-        G.ring.clear(); G.ring.keep = keep + TPS;
+        G.ring.clear(); G.ring.keep = keep + TPS; G.ring.st = spool((uint64_t)kbps * 1500 / 8 * (c.i("seconds", 60) + 2));
         MEMORYSTATUSEX ms; ms.dwLength = sizeof ms; GlobalMemoryStatusEx(&ms);
         G.ring.max_bytes = (size_t)(ms.ullTotalPhys / 2);
         G.desc = VideoDesc(); G.desc.codec = codec; G.desc.w = W; G.desc.h = H; G.desc.fps = fps;
@@ -583,8 +606,9 @@ static void session(Config c) {
         }
     }
     CloseHandle(tm);
-    queue.clear(); if (enc.t) enc.t->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
-    enc.close(); cap.stop(); sc = Scaler();
+    queue.clear(); bool fine = !G.quit && G.status != ST_ERROR && dev->GetDeviceRemovedReason() == S_OK && (vendor == 0x1002 || vendor == 0x1022);
+    if (!fine || !enc.keep(key, dev, mgr)) { if (enc.t) enc.t->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0); enc.close(); }
+    cap.stop(); sc = Scaler();
     if (alloc) alloc->UninitializeSampleAllocator(); alloc.reset();
     ctx->ClearState(); ctx->Flush(); // releases deferred textures now rather than with the next device
 }
@@ -592,17 +616,17 @@ static void session(Config c) {
 void video_thread() {
     RoInitialize(RO_INIT_MULTITHREADED); MFStartup(MF_VERSION, MFSTARTUP_FULL); timeBeginPeriod(1);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    bool was_paused = false;
+    bool was_paused = false; int idle = 0;
     while (!G.quit) {
         G.restart_video = false;
         Config c = cfg_copy();
         if (!c.i("recording", 1)) {
             if (!was_paused) { std::lock_guard<std::mutex> l(G.mu); G.ring.clear(); G.cap_fps10 = G.enc_fps10 = G.kbps = 0; }
-            was_paused = true; set_message(ST_PAUSED, ""); wait_quit(1000); continue;
+            was_paused = true; set_message(ST_PAUSED, ""); if (++idle == 60) spare.drop(); wait_quit(1000); continue;
         }
-        was_paused = false;
+        was_paused = false; idle = 0;
         if (G.status != ST_UNAVAILABLE && G.status != ST_ERROR) set_message(ST_STARTING, "");
         session(c);
     }
-    timeEndPeriod(1); MFShutdown(); RoUninitialize();
+    spare.drop(); timeEndPeriod(1); MFShutdown(); RoUninitialize();
 }

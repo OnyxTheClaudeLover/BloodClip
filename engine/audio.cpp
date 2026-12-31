@@ -190,10 +190,10 @@ void audio_thread() {
                 HRESULT h = t->ProcessOutput(0, 1, &db, &fl); if (db.pEvents) db.pEvents->Release();
                 if (FAILED(h)) break;
                 LONGLONG ts = 0; os->GetSampleTime(&ts); DWORD n; ob->Lock(&p, 0, &n);
-                Packet k; k.pts = ts; k.key = true; k.d = std::make_shared<Bytes>(p, p + n); ob->Unlock();
+                Packet k = make_packet(p, n, ts, true); ob->Unlock();
                 std::lock_guard<std::mutex> l(G.mu); G.ring.push_audio(std::move(k));
                 // Without video (starting up) keep only a short tail so memory stays bounded.
-                if (G.ring.v.empty()) while (G.ring.a.size() > 100) { G.ring.bytes -= G.ring.a.front().d->size(); G.ring.a.pop_front(); }
+                if (G.ring.v.empty()) while (G.ring.a.size() > 100) { G.ring.bytes -= G.ring.a.front().n; G.ring.a.pop_front(); }
             }
         }
         idx += 1024;

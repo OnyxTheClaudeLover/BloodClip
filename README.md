@@ -1,6 +1,6 @@
 # BloodClip
 
-Instant replay for Windows games. BloodClip keeps the last 15 seconds to 10 minutes of play in memory. Press **F8** and that stretch is saved as an MP4 while recording carries on.
+Instant replay for Windows games. BloodClip keeps the last 15 seconds to 10 minutes of play ready. Press **F8** and that stretch is saved as an MP4 while recording carries on.
 
 ![BloodClip home screen while recording](docs/home.png)
 
@@ -14,6 +14,7 @@ I wanted a lighter Medal: a clipping app that saves the last moments of a game a
 - Uses the graphics card's own encoder (H.264, HEVC or AV1), or the CPU if there is none
 - Mixes game audio and microphone, or records only the game's sound
 - Saves with a hotkey, the tray menu, a button, or by saying "clip that". Speech is recognized offline and is off until you turn it on
+- Stays small: 10 to 16 MB in Task Manager while recording 1080p60 with an AMD graphics card, measured with replays of 15 seconds and 2 minutes
 - Confirms with a small overlay that never takes focus, lets clicks through and is left out of your clips
 - Plays, searches, renames, favorites and deletes clips in the app
 - Has nine themes, full keyboard control, larger text and reduced motion
@@ -87,7 +88,8 @@ Tested on Windows 11 with an AMD Radeon graphics card. NVIDIA and Intel encoders
 
 - Windows shows a yellow border around captured windows on Windows 10. Windows 11 lets BloodClip turn it off.
 - Protected video (streaming apps) records black, by design of Windows. BloodClip never injects into games.
-- Replays live in RAM. Ten minutes at 4K Ultra needs several gigabytes; the Recording page warns first, and the buffer never exceeds half of installed memory.
+- The replay is kept in a temporary file, not in BloodClip's own memory. Only BloodClip can open it, and Windows erases it when BloodClip quits, even after a crash. Windows normally holds such a file in spare RAM and writes it to the drive only when that RAM is needed, so some footage can reach the drive before you save. Ten minutes at 4K Ultra needs several gigabytes; the Recording page warns first. With less than 2 GB to spare on the drive, the replay stays in memory instead.
+- The graphics driver reserves more than Task Manager's Memory column shows: about 240 MB while recording on the test PC. Without a hardware encoder, BloodClip itself measured 26 MB.
 - Changing frame rate, resolution, codec, quality or source restarts the buffer.
 - Voice clipping needs an English Windows speech recognizer, which most PCs already have.
 - Exclusive full screen games can cover the overlay. The sound still plays.

@@ -198,8 +198,8 @@ pub fn warnings(s: Settings, live: bloodclip.engine.Live, encoders: Vec<bloodcli
         out.push(if s.codec == "h264" { "No hardware encoder was found, so the CPU will encode. Keep to 1080p at 60 FPS or lower." } else { "This PC has no hardware encoder for ${codec_label(s.codec)}. Choose H.264." })
     }
     let need_mb = bytes_for(kbps, s.seconds + 2) / 1048576
-    if live.sys_ram_mb > 0 && need_mb * 100 > live.sys_ram_mb * 25 {
-        out.push("This replay needs about ${size_label(need_mb * 1048576)} of memory. A shorter clip or lower quality will free some for your game.")
+    if need_mb > 2048 {
+        out.push("This replay keeps about ${size_label(need_mb * 1048576)} of footage in a temporary file while recording. A shorter clip or lower quality needs less.")
     }
     if live.src_h > 0 && s.height > live.src_h { out.push("The source is ${live.src_h}p, so clips stay at ${live.src_h}p instead of being stretched.") }
     if live.status == 2 && live.enc_fps10 > 0 && live.buf_ms > 4000 && live.enc_fps10.to_u64() * 100 < live.fps.to_u64() * 10 * 92 {

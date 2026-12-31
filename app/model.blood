@@ -487,15 +487,21 @@ fn frame(mut s: State, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.Cap, ui.Win
     if s.frame_n % 4 == 0 || s.player.state < 2 { s.player = bloodclip.engine.read<bloodclip.engine.Player>("player", s.player.clone()) }
     if s.live.visible {
         let r = bloodclip.engine.Cap.frame(mut s.pixels)
-        if r > 1 {
+        if r == 2 { s.pixels = Vec.filled<u8>(1920 * 1080 * 4, 0) }
+        if r > 2 {
             // Two images alternate so the renderer always sees a new one.
-            let w = r >> 32
+            let on_card = r >> 63 == 1
+            let w = r >> 32 & 0x7FFFFFFF
             let h = r & 0xFFFFFFFF
-            let id = ui.WindowHost.image(s.host, s.frame_b.to_u64(), s.pixels[0..w * h * 4], w, h).to_u32()
-            s.frame_b = s.frame_a
-            s.frame_a = id
-            s.frame_w = w.to_u32()
-            s.frame_h = h.to_u32()
+            let id = ui.WindowHost.image(s.host, s.frame_b.to_u64(), s.pixels[0..if on_card { 16 } else { w * h * 4 }], w, h).to_u32()
+            if id == 0 && on_card {
+                let _ = bloodclip.engine.cmd("player\tcpu") // the window draws on another graphics card
+            } else {
+                s.frame_b = s.frame_a
+                s.frame_a = id
+                s.frame_w = w.to_u32()
+                s.frame_h = h.to_u32()
+            }
         }
     }
     c.after(std.time.millis(if s.player.playing { 8 } else { 40 }), .Frame)
@@ -506,7 +512,7 @@ fn play(mut s: State, path: str, mut c: ui.Cmds<Msg>) needs { bloodclip.engine.C
     close_player(mut s, mut c)
     s.page = .Clips
     s.playing = path.clone()
-    s.pixels = Vec.filled<u8>(1920 * 1080 * 4, 0)
+    s.pixels = Vec.filled<u8>(16, 0)
     let _ = bloodclip.engine.cmd("player\tmaxh\t1080")
     let _ = bloodclip.engine.cmd("player\tvol\t${s.set.volume}")
     let _ = bloodclip.engine.cmd("player\topen\t$path")

@@ -69,7 +69,7 @@ test "clip names are made safe" {
     assert bloodclip.settings.safe_name("...") == .None && bloodclip.settings.safe_name("") == .None
 }
 
-test "warnings flag missing codecs, stretch and memory" {
+test "warnings flag missing codecs, stretch and large replays" {
     let s = bloodclip.settings.defaults()
     let live = bloodclip.engine.Live { src_w: 1920, src_h: 1080, sys_ram_mb: 16000 }
     let enc: Vec<bloodclip.engine.Encoder> = [bloodclip.engine.Encoder { name: "x", codec: "h264", kind: "amf", hardware: true }]
@@ -82,5 +82,5 @@ test "warnings flag missing codecs, stretch and memory" {
     s.quality = "custom"
     s.custom_mbps = 150
     s.seconds = 600
-    assert bloodclip.settings.warnings(s, live, enc)[0].contains("memory")
+    assert bloodclip.settings.warnings(s, live, enc)[0].contains("temporary file")
 }

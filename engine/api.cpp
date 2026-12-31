@@ -55,11 +55,11 @@ API int32_t bc_init(const uint8_t *data, size_t n, uint32_t flags) {
 API void bc_start() {
     HANDLE ev = CreateEventW(0, TRUE, FALSE, 0); threads.emplace_back(shell_thread, ev); WaitForSingleObject(ev, 5000); CloseHandle(ev);
     PostMessageW(G.msg_hwnd, WM_APP + 2, 0, 0);
-    threads.emplace_back(overlay_thread); threads.emplace_back(video_thread); threads.emplace_back(audio_thread); threads.emplace_back(save_thread); threads.emplace_back(voice_thread); threads.emplace_back(library_thread); lib_scan(); preload_sounds();
+    threads.emplace_back(overlay_thread); threads.emplace_back(video_thread); threads.emplace_back(audio_thread); threads.emplace_back(save_thread); threads.emplace_back(voice_thread); threads.emplace_back(library_thread); threads.emplace_back(memory_thread); lib_scan(); preload_sounds();
 }
 API void bc_shutdown() {
     logf("shutdown"); player_shutdown(); G.quit = true; if (G.msg_hwnd) PostMessageW(G.msg_hwnd, WM_CLOSE, 0, 0);
-    for (auto &t : threads) if (t.joinable()) t.join(); threads.clear(); if (log_f) { fclose(log_f); log_f = 0; } if (mutex_h) CloseHandle(mutex_h);
+    for (auto &t : threads) if (t.joinable()) t.join(); threads.clear(); spool_close(); if (log_f) { fclose(log_f); log_f = 0; } if (mutex_h) CloseHandle(mutex_h);
 }
 // Tab separated command. Returns 1 on success.
 API int32_t bc_cmd(const uint8_t *p, size_t n) {
@@ -106,8 +106,8 @@ API uint64_t bc_query(const uint8_t *p, size_t n, uint8_t *out, size_t cap) {
         fr.QuadPart = free_bytes(cfg_copy(), fr.QuadPart); HWND h = G.main_hwnd; bool vis = h && IsWindowVisible(h) && !IsIconic(h);
         r = fmt("{\"status\":%d,\"message\":\"%s\",\"source\":\"%s\",\"encoder\":\"%s\",\"src_w\":%d,\"src_h\":%d,\"out_w\":%d,\"out_h\":%d,\"fps\":%d,\"cap_fps10\":%d,\"enc_fps10\":%d,\"dropped\":%d,\"enc_lat_us\":%d,\"save_ms\":%d,\"saving\":%d,\"kbps\":%d,\"buf_ms\":%d,\"buf_kb\":%d,",
             (int)G.status, jesc(msg).c_str(), jesc(src).c_str(), jesc(en).c_str(), (int)G.src_w, (int)G.src_h, (int)G.out_w, (int)G.out_h, (int)G.fps, (int)G.cap_fps10, (int)G.enc_fps10, (int)G.dropped, (int)G.enc_lat_us, (int)G.save_ms, (int)G.saving, (int)G.kbps, (int)(sec * 1000), (int)(bytes >> 10));
-        r += fmt("\"cpu10\":%d,\"gpu10\":%d,\"ram_mb\":%d,\"sys_ram_mb\":%d,\"sys_level\":%d,\"mic_level\":%d,\"sys_ok\":%d,\"mic_ok\":%d,\"voice_state\":%d,\"voice_heard\":\"%s\",\"voice_conf\":%d,\"hk_err\":%d,\"free_mb\":%lld,\"total_mb\":%lld,\"visible\":%s,\"list_rev\":%d}",
-            (int)G.cpu10, (int)G.gpu10, (int)G.ram_mb, (int)G.sys_ram_mb, (int)G.sys_level, (int)G.mic_level, (int)G.sys_ok, (int)G.mic_ok, (int)G.voice_state, jesc(heard).c_str(), (int)G.voice_conf, (int)G.hk_err, (long long)(fr.QuadPart >> 20), (long long)(to.QuadPart >> 20), vis ? "true" : "false", (int)list_rev);
+        r += fmt("\"cpu10\":%d,\"gpu10\":%d,\"ram10\":%d,\"spool_kb\":%d,\"sys_ram_mb\":%d,\"sys_level\":%d,\"mic_level\":%d,\"sys_ok\":%d,\"mic_ok\":%d,\"voice_state\":%d,\"voice_heard\":\"%s\",\"voice_conf\":%d,\"hk_err\":%d,\"free_mb\":%lld,\"total_mb\":%lld,\"visible\":%s,\"list_rev\":%d}",
+            (int)G.cpu10, (int)G.gpu10, (int)G.ram10, (int)(spool_bytes() >> 10), (int)G.sys_ram_mb, (int)G.sys_level, (int)G.mic_level, (int)G.sys_ok, (int)G.mic_ok, (int)G.voice_state, jesc(heard).c_str(), (int)G.voice_conf, (int)G.hk_err, (long long)(fr.QuadPart >> 20), (long long)(to.QuadPart >> 20), vis ? "true" : "false", (int)list_rev);
         r.pop_back(); r += fmt(",\"sys_light\":%s,\"sys_hc\":%s,\"sys_calm\":%s,\"ovl_ms\":%d,\"ovl_excluded\":%s,\"sounds\":%d}", G.sys_light ? "true" : "false", G.sys_hc ? "true" : "false", G.sys_calm ? "true" : "false", (int)G.ovl_ms, G.ovl_excluded ? "true" : "false", (int)G.sounds_played);
 
     } else if (q == "events") { std::lock_guard<std::mutex> l(G.mu); for (auto &e : G.events) r += e + "\n"; if (r.size() <= cap) G.events.clear(); }

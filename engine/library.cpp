@@ -45,11 +45,17 @@ static void scan() {
     std::lock_guard<std::mutex> l(m); clips = fmt("{\"rev\":%d,\"clips\":[", ++rev) + s + "]}";
 }
 
-static bool decode_thumb(const std::string &path, Thumb &t) {
-    Com<IMFAttributes> at; MFCreateAttributes(at.put(), 1); at->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+// On the graphics card only a small, already scaled frame comes back; the processor would need every reference frame in memory.
+static bool decode_thumb(const std::string &path, Thumb &t, bool card) {
+    Com<IMFAttributes> at; MFCreateAttributes(at.put(), 3); Com<ID3D11Device> dev; Com<IMFDXGIDeviceManager> mgr; UINT tok;
+    if (card) {
+        if (FAILED(D3D11CreateDevice(0, D3D_DRIVER_TYPE_HARDWARE, 0, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, 0, 0, D3D11_SDK_VERSION, dev.put(), 0, 0)) || FAILED(MFCreateDXGIDeviceManager(&tok, mgr.put())) || FAILED(mgr->ResetDevice(dev, tok))) return false;
+        if (auto mt = dev.as<ID3D11Multithread>()) mt->SetMultithreadProtected(TRUE); at->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr); at->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE); at->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+    } else at->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
     Com<IMFSourceReader> r; if (FAILED(MFCreateSourceReaderFromURL(wide(path).c_str(), at, r.put()))) return false;
     DWORD V = MF_SOURCE_READER_FIRST_VIDEO_STREAM; r->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE); r->SetStreamSelection(V, TRUE);
     Com<IMFMediaType> mt; MFCreateMediaType(mt.put()); mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); mt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+    if (card) { Com<IMFMediaType> nt; UINT32 nw = 0, nh = 0; if (FAILED(r->GetNativeMediaType(V, 0, nt.put()))) return false; MFGetAttributeSize(nt, MF_MT_FRAME_SIZE, &nw, &nh); if (nh > 432) MFSetAttributeSize(mt, MF_MT_FRAME_SIZE, (UINT32)((uint64_t)nw * 432 / nh) & ~1u, 432); }
     if (FAILED(r->SetCurrentMediaType(V, 0, mt))) return false;
     PROPVARIANT d; PropVariantInit(&d); LONGLONG dur = 0; if (SUCCEEDED(r->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &d))) dur = d.uhVal.QuadPart;
     PROPVARIANT p; PropVariantInit(&p); p.vt = VT_I8; p.hVal.QuadPart = dur / 2; r->SetCurrentPosition(GUID_NULL, p);
@@ -80,7 +86,7 @@ static void make_thumb(const std::string &path) {
         if (w > 0 && w <= 1024 && b.LockBits(&r, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &d) == Gdiplus::Ok) { Bytes x(w * hh * 4); for (int y = 0; y < hh; y++) memcpy(&x[y * w * 4], (BYTE *)d.Scan0 + y * d.Stride, w * 4); b.UnlockBits(&d); swap_rb(x, t.rgba); t.w = w; t.h = hh; }
     }
     if (!t.w) {
-        if (!decode_thumb(path, t)) { t.failed = true; logf("no thumbnail for %s", path.c_str()); }
+        if (!decode_thumb(path, t, true) && !decode_thumb(path, t, false)) { t.failed = true; logf("no thumbnail for %s", path.c_str()); }
         else {
             Bytes x; swap_rb(t.rgba, x); Gdiplus::Bitmap b(t.w, t.h, t.w * 4, PixelFormat32bppRGB, x.data()); CLSID c = jpg(); b.Save(f.c_str(), &c, 0);
             // bounded disk cache, oldest first

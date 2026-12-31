@@ -8,3 +8,4 @@ and THIRD-PARTY-NOTICES.md). Tests are removed. Changes made for BloodClip:
 - `ui/slab/layout.blood`, `ui/slab/memo_layout.blood`, `ui/view.blood`: overlays accept a negative left inset (centered tooltips).
 - `ui/win/shell_win.c`: hiding a window no longer stops its clock. App timers ride on it and never restarted, so an app hidden
   to the tray stopped responding. Hidden windows tick at 10 Hz.
+- `ui/win/d3d12_win.c`: `ui_gpu_upload_image` also takes a shared texture handle, so video frames stay on the graphics card.

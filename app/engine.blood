@@ -35,7 +35,8 @@ pub struct Live {
     pub buf_kb: u64 = 0
     pub cpu10: i64 = 0
     pub gpu10: i64 = -1
-    pub ram_mb: u64 = 0
+    pub ram10: u64 = 0
+    pub spool_kb: u64 = 0
     pub sys_ram_mb: u64 = 0
     pub sys_level: u32 = 0
     pub mic_level: u32 = 0

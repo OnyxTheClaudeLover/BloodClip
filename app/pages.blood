@@ -210,7 +210,7 @@ fn low_disk(s: State) -> bool { s.live.total_mb > 0 && s.live.free_mb < s.set.lo
 fn welcome(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
     let w = room(v, p, 640.0)
     v.col("welcome", ui.Box { w: .Fixed { pt: w }, gap: 28.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        header(mut v, p, "Set up BloodClip", "BloodClip keeps the last few moments of your game in memory. Nothing is written to disk until you save a clip, and nothing is recorded until you press Start recording.")
+        header(mut v, p, "Set up BloodClip", "BloodClip keeps the last few moments of your game in a temporary file that only it can open. The file is erased when you quit, a clip is kept only when you save it, and nothing is recorded until you press Start recording.")
         v.col("rows", ui.Box {}) { mut v =>
             bloodclip.kit.rule(mut v, "r0", p)
             picker(mut v, s, p, "source", "What to record", source_name(s), .Source, chosen_source(s), source_items(s), w)
@@ -225,7 +225,7 @@ fn welcome(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
 
 // ---------------------------------------------------------------- home
 
-/// The replay as a strip of tape. The lit part is footage in memory, ending at "now" on the right. Saving cuts it with a flash.
+/// The replay as a strip of tape. The lit part is footage held, ending at "now" on the right. Saving cuts it with a flash.
 fn tape(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
     let ready = std.num.min(s.live.buf_ms.to_f32() / (s.set.seconds.to_f32() * 1000.0), 1.0)
     let live = s.live.status == 2 || s.live.status == 4
@@ -234,7 +234,7 @@ fn tape(mut v: ui.View<Msg>, s: State, p: bloodclip.theme.Pal, w: f32) {
     v.col("tape", ui.Box { gap: 6.0 }) { mut v =>
         let bg = v.style(ui.Style { radius: 5.0, bg: .Some(p.control), clip_children: true, border_w: if p.line == p.outline { 1.0 } else { 0.0 }, border: .Some(p.outline) })
         v.stack("strip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, style: bg }) { mut v =>
-            v.describe_label("Replay memory. ${fill_label(s)}")
+            v.describe_label("Replay. ${fill_label(s)}")
             v.row("held", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
                 let fs = v.style(ui.Style { bg: .Some(p.accent.with_alpha(0.3 + 0.6 * cut)) })
                 v.rect("f", ui.Box { w: .Fixed { pt: std.num.max(held * w - 3.0, 0.01) }, h: .Fill, style: fs })
@@ -406,7 +406,7 @@ fn diagnostics(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
         ("Capture rate", if s.live.status == 2 { "${s.live.cap_fps10 / 10} of ${s.set.fps} FPS" } else { "Not recording" })
         ("Clip size", if s.live.out_w > 0 { "${s.live.out_w} x ${s.live.out_h}" } else { "Not known yet" })
         ("Encoder", encoder_name(s)), ("Frames dropped", "${s.live.dropped}"), ("Encode time", "${bloodclip.settings.tenths(s.live.enc_lat_us.to_f64() / 1000.0)} ms"), ("Last save took", if s.live.save_ms < 0 { "No save yet" } else { "${s.live.save_ms} ms" })
-        ("BloodClip CPU", tenth(s.live.cpu10)), ("BloodClip GPU", tenth(s.live.gpu10)), ("BloodClip memory", "${s.live.ram_mb} MB"), ("Replay memory", bloodclip.settings.size_label(s.live.buf_kb * 1024))
+        ("BloodClip CPU", tenth(s.live.cpu10)), ("BloodClip GPU", tenth(s.live.gpu10)), ("BloodClip memory", "${s.live.ram10 / 10}.${s.live.ram10 % 10} MB"), ("Replay size", bloodclip.settings.size_label(s.live.buf_kb * 1024))
     ]
     v.col("diag", ui.Box { w: .Fixed { pt: room(v, p, 640.0) }, gap: 6.0 }) { mut v =>
         let i: u64 = 0
@@ -847,7 +847,7 @@ fn recording(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
                     bloodclip.kit.segments(mut v, "o", "Encoder", w, items, p)
                     bloodclip.kit.para(mut v, "d", "Automatic uses your graphics card and falls back to the CPU.", .Small, p.muted, p)
                 }
-                bloodclip.kit.setting(mut v, "est", "Expected load", "Needs about ${bloodclip.settings.size_label(bloodclip.settings.bytes_for(kbps, s.set.seconds + 2))} of memory for the replay.", p) { mut v => bloodclip.kit.text(mut v, "t", bloodclip.settings.impact(s.set, ow, oh, hw), .Strong, p.text, p) }
+                bloodclip.kit.setting(mut v, "est", "Expected load", "Needs about ${bloodclip.settings.size_label(bloodclip.settings.bytes_for(kbps, s.set.seconds + 2))} of free space for the replay while recording.", p) { mut v => bloodclip.kit.text(mut v, "t", bloodclip.settings.impact(s.set, ow, oh, hw), .Strong, p.text, p) }
             }
         }
         advanced_switch(mut v, s, p, .Recording)
@@ -1148,7 +1148,7 @@ fn general(s: State, p: bloodclip.theme.Pal, mut v: ui.View<Msg>) {
             bloodclip.kit.rule(mut v, "r", p)
         }
         v.row("ft", ui.Box { align: .Center }) { mut v =>
-            bloodclip.kit.text(mut v, "v", "BloodClip 1.1.0", .Small, p.muted, p)
+            bloodclip.kit.text(mut v, "v", "BloodClip 1.2.0", .Small, p.muted, p)
             v.space()
             bloodclip.kit.button(mut v, "q", "Quit BloodClip", .None, .Plain, p, .Quit)
         }

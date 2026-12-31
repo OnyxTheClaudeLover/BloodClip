@@ -10,7 +10,7 @@
 #include <knownfolders.h>
 #include <string>
 typedef std::wstring W;
-static const wchar_t *UK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BloodClip", *VERSION = L"1.1.0";
+static const wchar_t *UK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BloodClip", *VERSION = L"1.2.0";
 static const wchar_t *FILES[] = {L"BloodClip.exe", L"bloodcap.dll", L"assets\\logo.rgba", L"README.md", L"LICENSES.txt", L"assets\\sounds\\saved.wav", L"assets\\sounds\\failed.wav", L"assets\\sounds\\started.wav", L"assets\\sounds\\paused.wav", L"assets\\sounds\\mic.wav"};
 static const int N = sizeof FILES / sizeof *FILES;
 static W folder(REFKNOWNFOLDERID id) { PWSTR p = 0; W r; if (SUCCEEDED(SHGetKnownFolderPath(id, 0, 0, &p))) r = p; CoTaskMemFree(p); return r; }

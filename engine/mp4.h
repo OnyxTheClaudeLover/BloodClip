@@ -8,6 +8,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,10 +16,42 @@ typedef std::vector<uint8_t> Bytes;
 enum Codec { C_H264 = 0, C_HEVC = 1, C_AV1 = 2 };
 static const int64_t TPS = 10000000; // 100 ns ticks per second
 
+// Where the replay's bytes live once they leave the process. Implemented by engine/spool.cpp on Windows.
+struct Store {
+    std::mutex mu; // guards every Blob's `mem` and `at`
+    virtual ~Store() {}
+    virtual void seal(std::shared_ptr<struct Blob> b) = 0;              // `b` is full: write it out when convenient
+    virtual bool read(uint64_t at, uint8_t *p, size_t n) = 0;
+    virtual void drop(uint64_t at, size_t n) = 0;                      // nothing refers to this range any more
+};
+// A run of packet payloads: in memory while it fills and until the store has taken it.
+struct Blob {
+    Store *st = nullptr; Bytes mem; uint64_t at = 0; size_t n = 0; bool stored = false;
+    ~Blob() { if (stored) st->drop(at, n); }
+};
 struct Packet {
-    std::shared_ptr<Bytes> d;
+    std::shared_ptr<Blob> b; uint32_t off = 0, n = 0;
     int64_t pts = 0;
     bool key = false;
+    size_t size() const { return n; }
+};
+static inline Packet make_packet(const uint8_t *p, size_t n, int64_t pts, bool key) {
+    Packet k; k.b = std::make_shared<Blob>(); k.b->mem.assign(p, p + n); k.b->n = n; k.n = (uint32_t)n; k.pts = pts; k.key = key; return k;
+}
+// Reads payloads back, keeping the last blob: packets are read in order, so each blob is fetched about once.
+struct Reader {
+    std::shared_ptr<Blob> have; Bytes buf;
+    bool get(const Packet &k, Bytes &out) {
+        if (have != k.b) {
+            std::unique_lock<std::mutex> l; if (k.b->st) l = std::unique_lock<std::mutex>(k.b->st->mu);
+            if (k.b->stored) {
+                if (l) l.unlock(); // our reference keeps the range from being reused
+                have.reset(); buf.resize(k.b->n); if (!k.b->st->read(k.b->at, buf.data(), buf.size())) return false;
+                have = k.b;
+            } else { out.assign(k.b->mem.begin() + k.off, k.b->mem.begin() + k.off + k.n); return true; }
+        }
+        out.assign(buf.begin() + k.off, buf.begin() + k.off + k.n); return true;
+    }
 };
 
 struct VideoDesc {
@@ -33,15 +66,27 @@ struct Ring {
     size_t bytes = 0;
     int64_t keep = 60 * TPS;
     size_t max_bytes = (size_t)1 << 31;
+    Store *st = nullptr;           // null: payloads stay in memory
+    std::shared_ptr<Blob> open[2]; // runs being filled: video, audio
+    static const size_t RUN = 256 << 10;
 
-    void clear() { v.clear(); a.clear(); bytes = 0; }
+    // Moves a payload into the shared run, so thousands of packets do not each own an allocation.
+    void pack(Packet &p, std::shared_ptr<Blob> &open) {
+        if (!st) return;
+        if (!open) { open = std::make_shared<Blob>(); open->st = st; }
+        Bytes d; d.swap(p.b->mem);
+        { std::lock_guard<std::mutex> l(st->mu); if (open->mem.capacity() < RUN) open->mem.reserve(RUN + RUN / 4); p.off = (uint32_t)open->mem.size(); open->mem.insert(open->mem.end(), d.begin(), d.end()); open->n = open->mem.size(); }
+        p.b = open;
+        if (open->n >= RUN) { st->seal(open); open.reset(); }
+    }
+    void clear() { v.clear(); a.clear(); v.shrink_to_fit(); a.shrink_to_fit(); open[0].reset(); open[1].reset(); bytes = 0; }
     void push_video(Packet p) {
         if (v.empty() && !p.key) return;
-        bytes += p.d->size();
+        bytes += p.n; pack(p, open[0]);
         v.push_back(std::move(p));
         trim();
     }
-    void push_audio(Packet p) { bytes += p.d->size(); a.push_back(std::move(p)); }
+    void push_audio(Packet p) { bytes += p.n; pack(p, open[1]); a.push_back(std::move(p)); }
     int64_t span() const { return v.size() < 2 ? 0 : v.back().pts - v.front().pts; }
 
     void trim() {
@@ -52,10 +97,10 @@ struct Ring {
             // Drop the oldest GOP only when the next one still covers the window.
             bool covered = v.back().pts - v[next].pts >= keep;
             if (!covered && bytes <= max_bytes) break;
-            for (size_t i = 0; i < next; i++) { bytes -= v.front().d->size(); v.pop_front(); }
+            for (size_t i = 0; i < next; i++) { bytes -= v.front().n; v.pop_front(); }
         }
         while (!a.empty() && !v.empty() && a.front().pts + TPS / 5 < v.front().pts) {
-            bytes -= a.front().d->size();
+            bytes -= a.front().n;
             a.pop_front();
         }
     }
@@ -143,16 +188,16 @@ struct Box {
     void full(const char *t, uint32_t vf, const Box &c) { u32((uint32_t)c.b.size() + 12); s(t); u32(vf); raw(c.b.data(), c.b.size()); }
 };
 
-static inline Bytes codec_config(const VideoDesc &d, const std::vector<Packet> &v, std::string &err) {
+static inline Bytes codec_config(const VideoDesc &d, const Bytes &first, std::string &err) {
     Box o;
     Bytes src = d.seq;
-    if (!v.empty()) src.insert(src.end(), v[0].d->begin(), v[0].d->end()); // in-band sets win when present
+    src.insert(src.end(), first.begin(), first.end()); // in-band sets win when present
     if (d.codec == C_AV1) {
         Bytes sh;
         for (auto &x : split_obus(src.data(), src.size())) if (x.type == 1) { sh.assign(x.p, x.p + x.n); break; }
         // The encoder header and the first frame are separate OBU streams; retry on the frame alone.
-        if (sh.empty() && !v.empty())
-            for (auto &x : split_obus(v[0].d->data(), v[0].d->size())) if (x.type == 1) { sh.assign(x.p, x.p + x.n); break; }
+        if (sh.empty())
+            for (auto &x : split_obus(first.data(), first.size())) if (x.type == 1) { sh.assign(x.p, x.p + x.n); break; }
         if (sh.empty()) { err = "AV1 sequence header missing"; return {}; }
         auto ob = split_obus(sh.data(), sh.size())[0];
         Bits b{ob.body, ob.bn};
@@ -263,20 +308,22 @@ static inline Box trak_box(const Track &t, int id, int w, int h, uint64_t base, 
 static inline bool mux_mp4(FILE *f, const VideoDesc &d, const std::vector<Packet> &v, const std::vector<Packet> &a,
                            int64_t start, int64_t end, std::string &err) {
     if (v.empty() || !v[0].key) { err = "no keyframe in the replay buffer yet"; return false; }
-    Bytes cfg = codec_config(d, v, err);
+    Reader rv, ra; Bytes raw; // one packet at a time: a ten minute clip must not be copied into memory to be saved
+    auto lost = [&] { err = "the replay could not be read back"; return false; };
+    if (!rv.get(v[0], raw)) return lost();
+    Bytes cfg = codec_config(d, raw, err);
     if (cfg.empty()) return false;
     Track vt{}, at{};
     vt.video = true; vt.ts = d.fps * 1000; at.video = false; at.ts = 48000;
     auto vtick = [&](int64_t p) { return ((p - v[0].pts) * (int64_t)vt.ts + TPS / 2) / TPS; };
-    std::vector<Bytes> vs(v.size());
     for (size_t i = 0; i < v.size(); i++) {
-        vs[i] = to_sample(d.codec, *v[i].d);
-        vt.size.push_back((uint32_t)vs[i].size());
+        if (!rv.get(v[i], raw)) return lost();
+        vt.size.push_back((uint32_t)to_sample(d.codec, raw).size());
         int64_t nx = i + 1 < v.size() ? vtick(v[i + 1].pts) : std::max(vtick(end), vtick(v[i].pts) + 1);
         vt.delta.push_back((uint32_t)std::max<int64_t>(1, nx - vtick(v[i].pts)));
         if (v[i].key) vt.keys.push_back((uint32_t)i + 1);
     }
-    for (auto &p : a) { at.size.push_back((uint32_t)p.d->size()); at.delta.push_back(1024); }
+    for (auto &p : a) { at.size.push_back(p.n); at.delta.push_back(1024); }
     vt.media_start = vtick(start); vt.dur_ticks = end - start;
     if (!a.empty()) {
         // Silence before the first audio packet is shifted onto the first sample's duration.
@@ -326,7 +373,8 @@ static inline bool mux_mp4(FILE *f, const VideoDesc &d, const std::vector<Packet
     Box mh; mh.u32(1); mh.s("mdat"); mh.u64(off + 16);
     bool ok = fwrite(head.b.data(), 1, head.b.size(), f) == head.b.size() && fwrite(mb.data(), 1, mb.size(), f) == mb.size() && fwrite(mh.b.data(), 1, 16, f) == 16;
     for (auto &p : plan) for (size_t k = p.second.first; ok && k < p.second.second; k++) {
-        const Bytes &s = p.first ? vs[k] : *a[k].d;
+        if (!(p.first ? rv.get(v[k], raw) : ra.get(a[k], raw))) return lost();
+        Bytes s = p.first ? to_sample(d.codec, raw) : raw;
         ok = fwrite(s.data(), 1, s.size(), f) == s.size();
     }
     if (ok) ok = fflush(f) == 0;
